@@ -48,7 +48,15 @@ jobs:
       - name: Build APK via Gradle
         run: |
           cd android
-          gradle assembleDebug
+          for attempt in 1 2 3; do
+            echo "Gradle build attempt $attempt..."
+            if gradle assembleDebug --no-daemon --max-workers=2; then
+              exit 0
+            fi
+            echo "Build attempt $attempt failed (possible transient Maven 429). Retrying in 15s..."
+            sleep 15
+          done
+          exit 1
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
