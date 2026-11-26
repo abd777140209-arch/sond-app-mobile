@@ -2,6 +2,8 @@
   "name": "sanad-accounting",
   "private": true,
   "version": "1.0.0",
+  "author": "Sanad Accounting",
+  "description": "Sanad Accounting Desktop POS & Inventory System",
   "type": "module",
   "main": "main.cjs",
   "scripts": {
@@ -11,6 +13,38 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
+  },
+  "build": {
+    "appId": "com.sanad.accounting",
+    "productName": "Sanad Accounting",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "main.cjs",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "public/pwa-512.png",
+      "artifactName": "Sanad-Accounting-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Sanad Accounting"
+    }
   },
   "dependencies": {
     "@capacitor/app": "^8.1.1",
