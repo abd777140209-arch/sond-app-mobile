@@ -13,6 +13,7 @@ export interface Product {
   minStock: number;
   category?: string; // e.g. "أجهزة", "إكسسوارات", "صيانة", "أخرى"
   description?: string;
+  imageUrl?: string; // صورة المنتج المضغوطة (Data URL)
   isDeleted?: boolean;
 }
 

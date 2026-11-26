@@ -141,7 +141,7 @@ export default function App() {
       'titanium-bronze'
     ];
     if (!parsed.appTheme || !validThemes.includes(parsed.appTheme)) {
-      parsed.appTheme = 'dark-luxury';
+      parsed.appTheme = 'light-clean';
     }
 
     return parsed;
@@ -773,7 +773,7 @@ export default function App() {
     ];
     const activeTheme = settings?.appTheme && validThemes.includes(settings.appTheme)
       ? settings.appTheme
-      : 'dark-luxury';
+      : 'light-clean';
     const activeShape = settings?.cardShape || 'soft';
     const activeDensity = settings?.density || 'comfortable';
     const activeMode = (settings?.deviceMode || 'mobile') === 'desktop' ? 'mode-desktop' : 'mode-mobile';
@@ -1095,7 +1095,9 @@ export default function App() {
           stock: (existing.stock || 0) + (pData.stock || 0),
           costPrice: pData.costPrice > 0 ? pData.costPrice : existing.costPrice,
           sellingPrice: pData.sellingPrice > 0 ? pData.sellingPrice : existing.sellingPrice,
-          category: pData.category || existing.category
+          category: pData.category || existing.category,
+          imageUrl: pData.imageUrl || existing.imageUrl,
+          description: pData.description || existing.description
         };
         updatedProducts[existingIndex] = updated;
         recordedPurchaseItems.push({
@@ -2091,7 +2093,7 @@ export default function App() {
   ];
   const resolvedTheme = settings.appTheme && validThemes.includes(settings.appTheme)
     ? settings.appTheme
-    : 'dark-luxury';
+    : 'light-clean';
   const themeClass = `theme-${resolvedTheme}`;
   const shapeClass = `shape-${settings.cardShape || 'rounded'}`;
   const densityClass = `density-${settings.density || 'comfortable'}`;
@@ -2422,7 +2424,11 @@ export default function App() {
               <POS
                 products={products}
                 customers={customers}
+                invoices={invoices}
                 onCompleteSale={handleCompleteSale}
+                onUpdateProduct={handleUpdateProduct}
+                onToggleTheme={handleToggleLightDarkTheme}
+                isLightTheme={resolvedTheme === 'light-clean'}
                 currency={settings.currency}
                 storeName={settings.storeName}
                 settings={settings}

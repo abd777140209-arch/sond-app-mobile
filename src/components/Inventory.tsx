@@ -33,13 +33,15 @@ import {
   RotateCcw,
   UploadCloud,
   Bell,
-  Sliders
+  Sliders,
+  Image as ImageIcon
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { Product } from '../types';
 import { soundManager } from '../utils/sound';
 import { saveAndShareFile, exportToCSV } from '../utils/fileExport';
 import { safeStorage } from '../utils/safeStorage';
+import { compressImageFile } from '../utils/imageCompress';
 import { generateAndSharePDF } from '../services/pdfService';
 import BarcodeLabelPrinterModal from './BarcodeLabelPrinterModal';
 import CameraBarcodeScannerModal from './CameraBarcodeScannerModal';
@@ -62,6 +64,8 @@ interface InventoryProps {
       stock: number;
       minStock: number;
       category: string;
+      imageUrl?: string;
+      description?: string;
     }>,
     purchaseMetadata?: {
       supplierName?: string;
@@ -111,10 +115,33 @@ export default function Inventory({
   const [stock, setStock] = useState<number>(0);
   const [minStock, setMinStock] = useState<number>(2);
   const [category, setCategory] = useState('إكسسوارات');
+  const [imageUrl, setImageUrl] = useState<string>('');
   const [addError, setAddError] = useState('');
 
   // Editing state
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+
+  const handleProductPhotoUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    target: 'ADD' | 'EDIT'
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file, { maxDim: 420, quality: 0.78 });
+      if (target === 'ADD') {
+        setImageUrl(compressed);
+      } else if (target === 'EDIT') {
+        setEditingProduct(prev => (prev ? { ...prev, imageUrl: compressed } : prev));
+      }
+      soundManager.playSuccessChime();
+      showToast('تم تجهيز وضغط صورة المنتج بنجاح', 'success');
+    } catch (err) {
+      soundManager.playWarningBeep();
+      showToast(err instanceof Error ? err.message : 'تعذر تحميل الصورة', 'warning');
+    }
+  };
 
   // Camera Barcode Scanner States
   const [showCameraScanner, setShowCameraScanner] = useState(false);
@@ -179,6 +206,8 @@ export default function Inventory({
       stock: number;
       minStock: number;
       category: string;
+      imageUrl?: string;
+      description?: string;
     }>,
     purchaseMetadata?: {
       supplierName?: string;
@@ -250,7 +279,8 @@ export default function Inventory({
       sellingPrice,
       stock,
       minStock,
-      category
+      category,
+      imageUrl: imageUrl || undefined
     });
 
     // Reset Form
@@ -260,6 +290,7 @@ export default function Inventory({
     setSellingPrice(0);
     setStock(0);
     setMinStock(2);
+    setImageUrl('');
     setAddError('');
     setShowAddModal(false);
     soundManager.playSuccessChime();
@@ -543,6 +574,31 @@ export default function Inventory({
     await exportToCSV(fileName, headers, rows);
   };
 
+  // 🖼️ تصدير نسخة احتياطية كاملة للأصناف مع الصور (JSON)
+  const handleExportProductsJsonBackup = async () => {
+    soundManager.playSuccessChime();
+    const listToExport = activeProductsList;
+    const imagesCount = listToExport.filter(p => Boolean(p.imageUrl)).length;
+    const payload = {
+      type: 'sanad_products_backup',
+      exportedAt: new Date().toISOString(),
+      storeName,
+      categories: categoriesList,
+      products: listToExport
+    };
+    const fileName = `Sanad_Products_With_Images_${new Date().toISOString().slice(0, 10)}.json`;
+    const ok = await saveAndShareFile({
+      fileName,
+      data: JSON.stringify(payload, null, 2),
+      mimeType: 'application/json',
+      title: `نسخة احتياطية للأصناف مع الصور - ${storeName}`,
+      text: `نسخة أصناف المخزن (${listToExport.length} صنف / ${imagesCount} صورة)`
+    });
+    if (ok) {
+      showToast(`تم حفظ نسخة الأصناف (${listToExport.length} صنف مع ${imagesCount} صورة) بنجاح`, 'success');
+    }
+  };
+
   // 🎯 Voice Assistant Zara Speech Reading
   const handleVoiceZara = () => {
     soundManager.playScanBeep();
@@ -813,7 +869,18 @@ export default function Inventory({
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
-            {/* استعادة واستيراد الأصناف من CSV */}
+            {/* نسخة احتياطية للأصناف مع الصور JSON */}
+            <button
+              id="inventory_export_json_btn"
+              onClick={handleExportProductsJsonBackup}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-teal-50 text-teal-700 border border-teal-200 hover:bg-teal-100 transition flex items-center gap-1 cursor-pointer active:scale-95"
+              title="حفظ نسخة احتياطية للأصناف متضمنة جميع الصور (JSON)"
+            >
+              <ImageIcon className="w-3 h-3 text-teal-600" />
+              <span>نسخة الأصناف بالصور</span>
+            </button>
+
+            {/* استعادة واستيراد الأصناف من JSON أو CSV */}
             <button
               id="inventory_restore_csv_btn"
               onClick={() => {
@@ -821,10 +888,10 @@ export default function Inventory({
                 setShowCsvRestoreModal(true);
               }}
               className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition flex items-center gap-1 cursor-pointer active:scale-95"
-              title="استعادة واستيراد أصناف وبضائع المخزن من ملف CSV أو Excel"
+              title="استعادة نسخة الأصناف بالصور (.json) أو استيراد كشف CSV / Excel"
             >
               <RotateCcw className="w-3 h-3 text-indigo-600" />
-              <span>استعادة الأصناف CSV 📥</span>
+              <span>استعادة الأصناف (صور/CSV)</span>
             </button>
 
             {/* ضبط حد تنبيه النواقص لجميع الأصناف دفعة واحدة */}
@@ -917,16 +984,25 @@ export default function Inventory({
             <div className="flex items-center gap-2 flex-wrap">
               <div className="hidden sm:flex items-center gap-1.5">
                 <button
+                  id="header_inventory_export_json_btn"
+                  onClick={handleExportProductsJsonBackup}
+                  className="px-2 py-1 rounded-lg text-xs font-bold bg-teal-50 text-teal-700 border border-teal-200 hover:bg-teal-100 transition flex items-center gap-1 cursor-pointer"
+                  title="حفظ نسخة احتياطية للأصناف مع الصور (.json)"
+                >
+                  <ImageIcon className="w-3 h-3 text-teal-600" />
+                  <span>نسخة بالصور</span>
+                </button>
+                <button
                   id="header_inventory_restore_csv_btn"
                   onClick={() => {
                     soundManager.playScanBeep();
                     setShowCsvRestoreModal(true);
                   }}
                   className="px-2 py-1 rounded-lg text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition flex items-center gap-1 cursor-pointer"
-                  title="استعادة واستيراد الأصناف من ملف CSV"
+                  title="استعادة نسخة الأصناف بالصور أو CSV / Excel"
                 >
                   <RotateCcw className="w-3 h-3 text-indigo-600" />
-                  <span>استعادة CSV</span>
+                  <span>استعادة</span>
                 </button>
                 <button
                   id="header_inventory_bulk_min_stock_btn"
@@ -985,12 +1061,26 @@ export default function Inventory({
               const isLow = p.stock <= p.minStock;
               return (
                 <div key={p.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 shadow-xs">
-                  <div className="flex justify-between items-start gap-2">
-                    <div>
-                      <div className="font-bold text-slate-900 text-sm">{p.name}</div>
-                      <div className="text-[11px] text-slate-500 font-mono flex items-center gap-1.5 mt-0.5">
-                        <Barcode className="w-3.5 h-3.5 text-slate-400" />
-                        <span>{p.barcode}</span>
+                  <div className="flex justify-between items-start gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {p.imageUrl ? (
+                        <img
+                          src={p.imageUrl}
+                          alt={p.name}
+                          referrerPolicy="no-referrer"
+                          className="w-12 h-12 rounded-xl object-cover border border-slate-200 shrink-0 bg-white"
+                        />
+                      ) : (
+                        <div className="w-12 h-12 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                          <Package className="w-5 h-5" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 text-sm truncate">{p.name}</div>
+                        <div className="text-[11px] text-slate-500 font-mono flex items-center gap-1.5 mt-0.5">
+                          <Barcode className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <span>{p.barcode}</span>
+                        </div>
                       </div>
                     </div>
                     <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-white text-slate-600 border border-slate-200 shrink-0">
@@ -1104,11 +1194,27 @@ export default function Inventory({
                     return (
                       <tr key={p.id} className="hover:bg-slate-50 transition">
                         <td className="py-3 pr-2">
-                          <div className="font-bold text-slate-900">{p.name}</div>
-                          <div className="text-[10px] text-slate-400 font-mono flex items-center gap-2 mt-0.5">
-                            <span className="flex items-center gap-1"><Barcode className="w-3 h-3 text-slate-400" /> {p.barcode}</span>
-                            <span className="text-slate-300">•</span>
-                            <span className="text-slate-400">التكلفة: {isPrivacyMode ? '****' : p.costPrice.toLocaleString() + ' ' + currency}</span>
+                          <div className="flex items-center gap-3">
+                            {p.imageUrl ? (
+                              <img
+                                src={p.imageUrl}
+                                alt={p.name}
+                                referrerPolicy="no-referrer"
+                                className="w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0 bg-white"
+                              />
+                            ) : (
+                              <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                                <Package className="w-4 h-4" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900">{p.name}</div>
+                              <div className="text-[10px] text-slate-400 font-mono flex items-center gap-2 mt-0.5">
+                                <span className="flex items-center gap-1"><Barcode className="w-3 h-3 text-slate-400" /> {p.barcode}</span>
+                                <span className="text-slate-300">•</span>
+                                <span className="text-slate-400">التكلفة: {isPrivacyMode ? '****' : p.costPrice.toLocaleString() + ' ' + currency}</span>
+                              </div>
+                            </div>
                           </div>
                         </td>
                         <td className="py-3 text-center">
@@ -1280,6 +1386,42 @@ export default function Inventory({
               )}
 
               <form onSubmit={handleAddSubmit} className="space-y-3.5">
+                {/* Product Image Picker */}
+                <div className="flex items-center gap-3 p-3 rounded-2xl bg-slate-50 border border-slate-200">
+                  <div className="w-16 h-16 rounded-xl border border-slate-200 bg-white overflow-hidden flex items-center justify-center shrink-0">
+                    {imageUrl ? (
+                      <img src={imageUrl} alt="صورة المنتج" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                    ) : (
+                      <ImageIcon className="w-6 h-6 text-slate-400" />
+                    )}
+                  </div>
+                  <div className="flex-1 space-y-1.5 min-w-0">
+                    <div className="text-xs font-bold text-slate-800">صورة المنتج (اختياري)</div>
+                    <p className="text-[10px] text-slate-400">تظهر في واجهة المبيعات السريعة لتسهيل الاختيار</p>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <label className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 transition">
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{imageUrl ? 'تغيير الصورة' : 'رفع / التقاط صورة'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => handleProductPhotoUpload(e, 'ADD')}
+                          className="hidden"
+                        />
+                      </label>
+                      {imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setImageUrl('')}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-bold cursor-pointer hover:bg-rose-100 transition"
+                        >
+                          إزالة
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="space-y-1">
                   <label className="text-xs font-bold text-slate-700">اسم السلعة / الموديل:</label>
                   <input
@@ -1464,6 +1606,42 @@ export default function Inventory({
               </div>
 
               <form onSubmit={handleUpdateSubmit} className="space-y-3.5">
+                {/* Product Image Picker in Edit Modal */}
+                <div className="flex items-center gap-3 p-3 rounded-2xl bg-slate-50 border border-slate-200">
+                  <div className="w-16 h-16 rounded-xl border border-slate-200 bg-white overflow-hidden flex items-center justify-center shrink-0">
+                    {editingProduct.imageUrl ? (
+                      <img src={editingProduct.imageUrl} alt={editingProduct.name} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                    ) : (
+                      <ImageIcon className="w-6 h-6 text-slate-400" />
+                    )}
+                  </div>
+                  <div className="flex-1 space-y-1.5 min-w-0">
+                    <div className="text-xs font-bold text-slate-800">صورة المنتج</div>
+                    <p className="text-[10px] text-slate-400">أضف أو حدّث صورة واضحة تظهر في شاشة المبيعات</p>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <label className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 transition">
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{editingProduct.imageUrl ? 'تغيير الصورة' : 'إضافة صورة'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => handleProductPhotoUpload(e, 'EDIT')}
+                          className="hidden"
+                        />
+                      </label>
+                      {editingProduct.imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingProduct({ ...editingProduct, imageUrl: '' })}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-bold cursor-pointer hover:bg-rose-100 transition"
+                        >
+                          حذف الصورة
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="space-y-1">
                   <label className="text-xs font-bold text-slate-700">اسم السلعة / الموديل:</label>
                   <input

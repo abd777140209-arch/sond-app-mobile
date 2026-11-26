@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Search, 
@@ -34,7 +34,8 @@ import {
   SlidersHorizontal,
   FileSpreadsheet,
   ShieldCheck,
-  Download
+  Download,
+  RotateCcw
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { Customer, Payment, Invoice } from '../types';
@@ -128,10 +129,18 @@ export default function Customers({
   const [deletingCustomer, setDeletingCustomer] = useState<Customer | null>(null);
   const [customerNotice, setCustomerNotice] = useState<string | null>(null);
 
+  // Inline Customer Statement Filter States
+  const [inlineCustomerId, setInlineCustomerId] = useState<string>('');
+  const [inlineStatementFilter, setInlineStatementFilter] = useState<StatementFilterType>('all');
+  const [inlineStatementSearch, setInlineStatementSearch] = useState<string>('');
+  const [inlineDateFrom, setInlineDateFrom] = useState<string>('');
+  const [inlineDateTo, setInlineDateTo] = useState<string>('');
+
   useEffect(() => {
     if (initialCustomerId) {
       const target = customers.find(c => c.id === initialCustomerId && c.isDeleted !== true);
       if (target) {
+        setInlineCustomerId(target.id);
         setStatementInitialFilter('all');
         setStatementCustomer(target);
       }
@@ -149,6 +158,156 @@ export default function Customers({
 
   const todayStr = new Date().toISOString().split('T')[0];
   const overdueCustomers = debtorCustomers.filter(c => c.debtDueDate && c.debtDueDate < todayStr);
+
+  // Resolve selected customer for inline statement table
+  const selectedInlineCustomer = useMemo(() => {
+    if (inlineCustomerId) {
+      const found = activeCustomers.find(c => c.id === inlineCustomerId);
+      if (found) return found;
+    }
+    return highestDebtor || activeCustomers[0] || null;
+  }, [inlineCustomerId, activeCustomers, highestDebtor]);
+
+  // FIFO Ledger & Filter computation for inline Customer Statement table
+  const inlineStatementData = useMemo(() => {
+    if (!selectedInlineCustomer) {
+      return {
+        allEntries: [],
+        filteredEntries: [],
+        unpaidCount: 0,
+        invoicesCount: 0,
+        paymentsCount: 0,
+        filteredDebitTotal: 0,
+        filteredCreditTotal: 0,
+        filteredRemainingUnpaidTotal: 0
+      };
+    }
+
+    const custInvoices = invoices.filter(
+      inv => inv.customerId === selectedInlineCustomer.id && inv.status !== 'refunded'
+    );
+    const custPayments = payments.filter(p => p.customerId === selectedInlineCustomer.id);
+
+    const totalInvoicedDebit = custInvoices.reduce((s, inv) => s + (inv.finalAmount || 0), 0);
+    const totalPaidCredit = custPayments.reduce((s, pay) => s + (pay.amount || 0), 0);
+    const netFromTransactions = totalInvoicedDebit - totalPaidCredit;
+    const impliedOpeningDebt = Math.max(0, (selectedInlineCustomer.totalDebt || 0) - netFromTransactions);
+
+    const rawEntries = [
+      ...custInvoices.map(inv => ({
+        id: inv.id,
+        date: inv.date,
+        type: 'invoice' as const,
+        description: `فاتورة مبيعات آجل رقم #${inv.invoiceNumber}`,
+        debit: inv.finalAmount || 0,
+        credit: 0
+      })),
+      ...custPayments.map(pay => ({
+        id: pay.id,
+        date: pay.date,
+        type: 'payment' as const,
+        description: `سند قبض نقدية: ${pay.note || 'تسديد دفعة'}${pay.referenceNumber ? ` (#${pay.referenceNumber})` : ''}`,
+        debit: 0,
+        credit: pay.amount || 0
+      }))
+    ].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+    const ledgerEntries = impliedOpeningDebt > 0
+      ? [
+          {
+            id: `opening-${selectedInlineCustomer.id}`,
+            date: rawEntries[0]?.date || new Date().toISOString(),
+            type: 'invoice' as const,
+            description: 'رصيد مديونية افتتاحي / سابق مقيد على الحساب',
+            debit: impliedOpeningDebt,
+            credit: 0
+          },
+          ...rawEntries
+        ]
+      : rawEntries;
+
+    let runningBalance = 0;
+    let availableCreditPool = totalPaidCredit;
+
+    const allEntries = ledgerEntries.map(entry => {
+      runningBalance += entry.debit - entry.credit;
+      if (entry.type === 'invoice') {
+        const covered = Math.min(entry.debit, Math.max(0, availableCreditPool));
+        availableCreditPool = Math.max(0, availableCreditPool - covered);
+        const remainingUnpaid = Math.max(0, entry.debit - covered);
+        const settlementStatus: 'paid' | 'partial' | 'unpaid' | 'payment_entry' =
+          remainingUnpaid <= 0 ? 'paid' : covered > 0 ? 'partial' : 'unpaid';
+
+        return {
+          ...entry,
+          balance: runningBalance,
+          paidAmount: covered,
+          remainingUnpaid,
+          settlementStatus
+        };
+      }
+      return {
+        ...entry,
+        balance: runningBalance,
+        paidAmount: entry.credit,
+        remainingUnpaid: 0,
+        settlementStatus: 'payment_entry' as const
+      };
+    });
+
+    const unpaidCount = allEntries.filter(e => e.type === 'invoice' && e.remainingUnpaid > 0).length;
+    const invoicesCount = allEntries.filter(e => e.type === 'invoice').length;
+    const paymentsCount = allEntries.filter(e => e.type === 'payment').length;
+
+    const filteredEntries = allEntries.filter(entry => {
+      if (inlineStatementFilter === 'unpaid') {
+        if (entry.type !== 'invoice' || entry.remainingUnpaid <= 0) return false;
+      } else if (inlineStatementFilter === 'invoices') {
+        if (entry.type !== 'invoice') return false;
+      } else if (inlineStatementFilter === 'payments') {
+        if (entry.type !== 'payment') return false;
+      }
+
+      if (inlineStatementSearch.trim()) {
+        const q = inlineStatementSearch.trim().toLowerCase();
+        if (!entry.description.toLowerCase().includes(q)) return false;
+      }
+
+      const parsedDate = new Date(entry.date);
+      if (!isNaN(parsedDate.getTime())) {
+        const entryDateStr = parsedDate.toISOString().split('T')[0];
+        if (inlineDateFrom && entryDateStr < inlineDateFrom) return false;
+        if (inlineDateTo && entryDateStr > inlineDateTo) return false;
+      }
+
+      return true;
+    });
+
+    return {
+      allEntries,
+      filteredEntries,
+      unpaidCount,
+      invoicesCount,
+      paymentsCount,
+      filteredDebitTotal: filteredEntries.reduce((s, e) => s + e.debit, 0),
+      filteredCreditTotal: filteredEntries.reduce((s, e) => s + e.credit, 0),
+      filteredRemainingUnpaidTotal: filteredEntries.reduce((s, e) => s + e.remainingUnpaid, 0)
+    };
+  }, [
+    selectedInlineCustomer,
+    invoices,
+    payments,
+    inlineStatementFilter,
+    inlineStatementSearch,
+    inlineDateFrom,
+    inlineDateTo
+  ]);
+
+  const hasInlineStatementFilters =
+    inlineStatementFilter !== 'all' ||
+    Boolean(inlineStatementSearch.trim()) ||
+    Boolean(inlineDateFrom) ||
+    Boolean(inlineDateTo);
 
   // Handle adding new customer
   const handleAddSubmit = (e: React.FormEvent) => {
@@ -1002,6 +1161,347 @@ export default function Customers({
               </div>
             )}
 
+          </div>
+
+          {/* 3. INLINE CUSTOMER ACCOUNT STATEMENT & FIFO FILTER BAR */}
+          <div className="p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
+                  <FileText className="w-4 h-4 sm:w-5 sm:h-5 text-blue-600" />
+                  <span>جدول كشف حساب العميل المفصل (نظام FIFO)</span>
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  تصفية فورية للفواتير غير المسددة من الأقدم للأحدث (FIFO)، الفواتير الآجلة، والدفعات حسب النص والتاريخ
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={selectedInlineCustomer?.id || ''}
+                  onChange={(e) => {
+                    soundManager.playScanBeep();
+                    setInlineCustomerId(e.target.value);
+                  }}
+                  className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 min-w-[200px]"
+                  aria-label="اختر العميل لعرض كشف حسابه"
+                >
+                  {activeCustomers.length === 0 ? (
+                    <option value="">لا يوجد عملاء مسجلون</option>
+                  ) : (
+                    activeCustomers.map(c => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} — {c.totalDebt > 0 ? `مدين: ${c.totalDebt.toLocaleString()} ${currency}` : 'رصيد 0'}
+                      </option>
+                    ))
+                  )}
+                </select>
+
+                {selectedInlineCustomer && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundManager.playScanBeep();
+                      setStatementInitialFilter(inlineStatementFilter);
+                      setStatementCustomer(selectedInlineCustomer);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>طباعة / مشاركة PDF</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Filter Bar Directly Above Customer Statement Table */}
+            <div className="p-3 sm:p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-700">
+                  <Filter className="w-3.5 h-3.5 text-blue-600" />
+                  <span>تصفية كشف حساب العميل:</span>
+                </div>
+
+                {hasInlineStatementFilters && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundManager.playScanBeep();
+                      setInlineStatementFilter('all');
+                      setInlineStatementSearch('');
+                      setInlineDateFrom('');
+                      setInlineDateTo('');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-slate-600 flex items-center gap-1 transition cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>إعادة ضبط الفلاتر</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Category Tabs (الكل، الفواتير غير المسددة FIFO، الفواتير، الدفعات) */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playScanBeep();
+                    setInlineStatementFilter('all');
+                  }}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border transition flex items-center justify-between gap-1.5 cursor-pointer ${
+                    inlineStatementFilter === 'all'
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <span>الكل</span>
+                  <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums ${
+                    inlineStatementFilter === 'all' ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-600'
+                  }`}>
+                    {inlineStatementData.allEntries.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playScanBeep();
+                    setInlineStatementFilter('unpaid');
+                  }}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border transition flex items-center justify-between gap-1.5 cursor-pointer ${
+                    inlineStatementFilter === 'unpaid'
+                      ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                      : 'bg-white text-rose-700 border-rose-200 hover:bg-rose-50'
+                  }`}
+                >
+                  <span className="truncate">غير المسددة (FIFO)</span>
+                  <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums ${
+                    inlineStatementFilter === 'unpaid' ? 'bg-rose-700 text-white' : 'bg-rose-100 text-rose-700'
+                  }`}>
+                    {inlineStatementData.unpaidCount}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playScanBeep();
+                    setInlineStatementFilter('invoices');
+                  }}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border transition flex items-center justify-between gap-1.5 cursor-pointer ${
+                    inlineStatementFilter === 'invoices'
+                      ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <span>الفواتير</span>
+                  <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums ${
+                    inlineStatementFilter === 'invoices' ? 'bg-amber-700 text-white' : 'bg-slate-100 text-slate-600'
+                  }`}>
+                    {inlineStatementData.invoicesCount}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playScanBeep();
+                    setInlineStatementFilter('payments');
+                  }}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border transition flex items-center justify-between gap-1.5 cursor-pointer ${
+                    inlineStatementFilter === 'payments'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <span>الدفعات</span>
+                  <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums ${
+                    inlineStatementFilter === 'payments' ? 'bg-emerald-700 text-white' : 'bg-slate-100 text-slate-600'
+                  }`}>
+                    {inlineStatementData.paymentsCount}
+                  </span>
+                </button>
+              </div>
+
+              {/* Search Input & Date Range Pickers */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={inlineStatementSearch}
+                    onChange={(e) => setInlineStatementSearch(e.target.value)}
+                    placeholder="بحث سريع برقم الفاتورة، البيان، أو المرجع..."
+                    className="w-full bg-white border border-slate-200 rounded-xl pr-8 pl-8 py-2 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  {inlineStatementSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setInlineStatementSearch('')}
+                      className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      title="مسح البحث"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="text-[11px] font-bold text-slate-500 shrink-0">من:</span>
+                  <input
+                    type="date"
+                    value={inlineDateFrom}
+                    onChange={(e) => setInlineDateFrom(e.target.value)}
+                    className="w-full text-xs font-mono text-slate-700 bg-transparent focus:outline-none"
+                    aria-label="من تاريخ"
+                  />
+                </div>
+
+                <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="text-[11px] font-bold text-slate-500 shrink-0">إلى:</span>
+                  <input
+                    type="date"
+                    value={inlineDateTo}
+                    onChange={(e) => setInlineDateTo(e.target.value)}
+                    className="w-full text-xs font-mono text-slate-700 bg-transparent focus:outline-none"
+                    aria-label="إلى تاريخ"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Customer Account Statement Table */}
+            {!selectedInlineCustomer ? (
+              <div className="py-10 text-center text-slate-400 text-xs border border-dashed border-slate-200 rounded-2xl">
+                اختر عميلاً أو أضف عميلاً جديداً لعرض جدول كشف الحساب التفصيلي.
+              </div>
+            ) : (
+              <>
+                <div className="overflow-x-auto border border-slate-200 rounded-2xl max-h-[380px] overflow-y-auto">
+                  <table className="w-full min-w-[680px] text-right text-xs">
+                    <thead>
+                      {inlineStatementFilter === 'unpaid' ? (
+                        <tr className="bg-rose-50 border-b border-rose-200 text-slate-800 font-bold whitespace-nowrap">
+                          <th className="p-3">التاريخ</th>
+                          <th className="p-3">الفاتورة / البيان</th>
+                          <th className="p-3 text-center">حالة السداد (FIFO)</th>
+                          <th className="p-3 text-center">أصل الفاتورة</th>
+                          <th className="p-3 text-center text-emerald-700">المسدد منها</th>
+                          <th className="p-3 text-center text-rose-700">المتبقي غير المسدد</th>
+                        </tr>
+                      ) : (
+                        <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 font-bold whitespace-nowrap">
+                          <th className="p-3">التاريخ</th>
+                          <th className="p-3">البيان / تفاصيل الحركة</th>
+                          <th className="p-3 text-center">حالة الفاتورة</th>
+                          <th className="p-3 text-center text-rose-700">مدين (عليه)</th>
+                          <th className="p-3 text-center text-emerald-700">دائن (له)</th>
+                          <th className="p-3 text-center">الرصيد التراكمي</th>
+                        </tr>
+                      )}
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                      {inlineStatementData.filteredEntries.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-10 text-center text-slate-400 font-sans">
+                            {inlineStatementFilter === 'unpaid'
+                              ? 'لا توجد فواتير غير مسددة لهذا العميل ضمن نطاق التصفية المحدد.'
+                              : 'لا توجد حركات مالية تطابق خيارات التصفية والبحث.'}
+                          </td>
+                        </tr>
+                      ) : (
+                        inlineStatementData.filteredEntries.map(entry => (
+                          <tr key={entry.id} className="hover:bg-slate-50/80 transition">
+                            <td className="p-3 text-slate-500 whitespace-nowrap text-[11px]">
+                              {new Date(entry.date).toLocaleDateString('ar-YE')}
+                            </td>
+                            <td className="p-3 font-sans font-bold text-slate-900">
+                              <div>{entry.description}</div>
+                              {entry.type === 'invoice' && entry.settlementStatus === 'partial' && inlineStatementFilter !== 'unpaid' && (
+                                <div className="text-[10px] text-amber-700 font-normal mt-0.5">
+                                  سُدد منها: {fmtAmount(entry.paidAmount)} • المتبقي: {fmtAmount(entry.remainingUnpaid)}
+                                </div>
+                              )}
+                            </td>
+                            <td className="p-3 text-center font-sans whitespace-nowrap">
+                              {entry.type === 'payment' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  <CheckCircle2 className="w-3 h-3" /> دفعة مسددة
+                                </span>
+                              ) : entry.settlementStatus === 'paid' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  <CheckCircle2 className="w-3 h-3" /> مسددة بالكامل
+                                </span>
+                              ) : entry.settlementStatus === 'partial' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-300">
+                                  <Clock className="w-3 h-3" /> مسددة جزئياً
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                                  <AlertCircle className="w-3 h-3" /> غير مسددة
+                                </span>
+                              )}
+                            </td>
+
+                            {inlineStatementFilter === 'unpaid' ? (
+                              <>
+                                <td className="p-3 text-center font-bold text-slate-700 whitespace-nowrap">
+                                  {fmtAmount(entry.debit)}
+                                </td>
+                                <td className="p-3 text-center font-bold text-emerald-600 whitespace-nowrap">
+                                  {fmtAmount(entry.paidAmount)}
+                                </td>
+                                <td className="p-3 text-center font-black text-rose-600 whitespace-nowrap dir-ltr">
+                                  {fmtAmount(entry.remainingUnpaid)}
+                                </td>
+                              </>
+                            ) : (
+                              <>
+                                <td className="p-3 text-center font-bold text-rose-600 whitespace-nowrap">
+                                  {entry.debit > 0 ? fmtAmount(entry.debit) : '-'}
+                                </td>
+                                <td className="p-3 text-center font-bold text-emerald-600 whitespace-nowrap">
+                                  {entry.credit > 0 ? fmtAmount(entry.credit) : '-'}
+                                </td>
+                                <td className="p-3 text-center font-black text-slate-900 whitespace-nowrap dir-ltr">
+                                  {fmtAmount(entry.balance)}
+                                </td>
+                              </>
+                            )}
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Statement Table Footer Summary */}
+                <div className="p-3.5 rounded-xl bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="text-slate-300 font-bold">
+                      {inlineStatementFilter === 'unpaid'
+                        ? `إجمالي المتبقي غير المسدد (${inlineStatementData.filteredEntries.length} فاتورة):`
+                        : inlineStatementFilter === 'invoices'
+                        ? `إجمالي الفواتير المعروضة (${inlineStatementData.filteredEntries.length}):`
+                        : inlineStatementFilter === 'payments'
+                        ? `إجمالي الدفعات المعروضة (${inlineStatementData.filteredEntries.length}):`
+                        : `صافي رصيد الحساب للعميل (${selectedInlineCustomer.name}):`}
+                    </span>
+                  </div>
+                  <span className="font-mono tabular-nums font-black text-sm text-emerald-400 dir-ltr">
+                    {inlineStatementFilter === 'unpaid'
+                      ? fmtAmount(inlineStatementData.filteredRemainingUnpaidTotal)
+                      : inlineStatementFilter === 'invoices'
+                      ? fmtAmount(inlineStatementData.filteredDebitTotal)
+                      : inlineStatementFilter === 'payments'
+                      ? fmtAmount(inlineStatementData.filteredCreditTotal)
+                      : fmtAmount(selectedInlineCustomer.totalDebt)}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Payments Received History Log */}

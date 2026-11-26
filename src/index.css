@@ -14,11 +14,11 @@
 /* Default & 1. الداكن الفخم المطور (Midnight Obsidian ERP Pro) */
 :root,
 .theme-dark-luxury {
-  --t-canvas: #060B14;
-  --t-surface: #0C1322;
-  --t-elevated: #131D31;
-  --t-table-head: #162238;
-  --t-border: #1E2D47;
+  --t-canvas: #080E1A;
+  --t-surface: #0F172A;
+  --t-elevated: #162136;
+  --t-table-head: #1A263D;
+  --t-border: #22324F;
   --t-text: #F8FAFC;
   --t-muted: #94A3B8;
   --t-accent: #2563EB;
@@ -124,18 +124,18 @@
   --t-accent-text: #FB923C;
 }
 
-/* 9. الوضع الفاتح الرسمي النقي (Clean Daylight ERP Mode) */
+/* 9. الوضع الفاتح الرسمي النقي المريح (Soothing Daylight Azure & Cloud Mode) */
 .theme-light-clean {
-  --t-canvas: #F1F5F9;
+  --t-canvas: #EEF3F9;
   --t-surface: #FFFFFF;
-  --t-elevated: #F8FAFC;
-  --t-table-head: #E2E8F0;
-  --t-border: #CBD5E1;
+  --t-elevated: #F6F9FC;
+  --t-table-head: #EEF3F9;
+  --t-border: #E2E8F0;
   --t-text: #0F172A;
-  --t-muted: #475569;
+  --t-muted: #64748B;
   --t-accent: #2563EB;
   --t-accent-hover: #1D4ED8;
-  --t-accent-text: #1D4ED8;
+  --t-accent-text: #2563EB;
 }
 
 /* ========================================================

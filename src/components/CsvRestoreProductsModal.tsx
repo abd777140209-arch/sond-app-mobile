@@ -17,7 +17,8 @@ import {
   RefreshCw,
   Info,
   PackagePlus,
-  Edit3
+  Edit3,
+  Image as ImageIcon
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { Product } from '../types';
@@ -34,6 +35,8 @@ export interface ParsedCsvProduct {
   costPrice: number;
   sellingPrice: number;
   minStock: number;
+  imageUrl?: string;
+  description?: string;
   isExisting: boolean;
   existingProductId?: string;
   selected: boolean;
@@ -55,6 +58,8 @@ interface CsvRestoreProductsModalProps {
       stock: number;
       minStock: number;
       category: string;
+      imageUrl?: string;
+      description?: string;
     }>
   ) => void;
   onUpdateProduct?: (product: Product) => void;
@@ -191,6 +196,8 @@ export default function CsvRestoreProductsModal({
         costPrice: costVal,
         sellingPrice: sellVal,
         minStock: minStockVal > 0 ? minStockVal : 2,
+        imageUrl: existingMatch?.imageUrl,
+        description: existingMatch?.description,
         isExisting: !!existingMatch,
         existingProductId: existingMatch ? existingMatch.id : undefined,
         selected: true,
@@ -210,6 +217,72 @@ export default function CsvRestoreProductsModal({
     soundManager.playSuccessChime();
   };
 
+  // Parse JSON products backup (preserving product images)
+  const processJsonBackup = (rawText: string, sourceName: string) => {
+    try {
+      const json = JSON.parse(rawText);
+      const unwrapped = json?.data || json?.backup || json;
+      const productList: any[] = Array.isArray(unwrapped)
+        ? unwrapped
+        : Array.isArray(unwrapped?.products)
+          ? unwrapped.products
+          : [];
+
+      if (!productList || productList.length === 0) {
+        setParseError('ملف JSON لا يحتوي على قائمة أصناف صالحة.');
+        soundManager.playWarningBeep();
+        return;
+      }
+
+      const parsed: ParsedCsvProduct[] = [];
+      productList.forEach((item, idx) => {
+        if (!item || item.isDeleted === true) return;
+        const rawName = String(item.name || '').trim();
+        if (!rawName) return;
+        const rawBarcode = String(item.barcode || '').trim() || Math.floor(100000000000 + Math.random() * 900000000000).toString();
+        const existingMatch = activeExistingList.find(
+          p => (p.barcode && p.barcode.trim() === rawBarcode) ||
+               (p.name && p.name.trim().toLowerCase() === rawName.toLowerCase())
+        );
+
+        const costVal = Number(item.costPrice) || 0;
+        const sellVal = Number(item.sellingPrice) || 0;
+
+        parsed.push({
+          id: `json-row-${Date.now()}-${idx}`,
+          name: rawName,
+          barcode: rawBarcode,
+          category: String(item.category || '').trim() || categoriesList[0] || 'إكسسوارات',
+          stock: Number(item.stock) || 0,
+          costPrice: costVal,
+          sellingPrice: sellVal,
+          minStock: Number(item.minStock) > 0 ? Number(item.minStock) : 2,
+          imageUrl: typeof item.imageUrl === 'string' && item.imageUrl.trim() ? item.imageUrl : existingMatch?.imageUrl,
+          description: typeof item.description === 'string' ? item.description : existingMatch?.description,
+          isExisting: !!existingMatch,
+          existingProductId: existingMatch ? existingMatch.id : undefined,
+          selected: true,
+          validationError: sellVal < costVal && costVal > 0 ? 'سعر البيع أقل من التكلفة' : undefined
+        });
+      });
+
+      if (parsed.length === 0) {
+        setParseError('لم يتم العثور على أصناف صالحة داخل ملف النسخة الاحتياطية.');
+        soundManager.playWarningBeep();
+        return;
+      }
+
+      setParsedItems(parsed);
+      setFileName(sourceName);
+      setShowPasteArea(false);
+      soundManager.playSuccessChime();
+    } catch (err) {
+      console.error('JSON Restore Parse Error:', err);
+      setParseError('تعذر قراءة ملف النسخة الاحتياطية JSON. يرجى التأكد من سلامة الملف.');
+      soundManager.playWarningBeep();
+    }
+  };
+
   // Handle file input
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -220,8 +293,15 @@ export default function CsvRestoreProductsModal({
   const readIncomingFile = (file: File) => {
     setParseError('');
     const reader = new FileReader();
+    const lowerName = file.name.toLowerCase();
 
-    if (file.name.endsWith('.xlsx') || file.name.endsWith('.xls')) {
+    if (lowerName.endsWith('.json') || file.type === 'application/json') {
+      reader.onload = (evt) => {
+        const text = (evt.target?.result as string) || '';
+        processJsonBackup(text, file.name);
+      };
+      reader.readAsText(file, 'UTF-8');
+    } else if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls')) {
       reader.onload = (evt) => {
         try {
           const data = new Uint8Array(evt.target?.result as ArrayBuffer);
@@ -245,6 +325,10 @@ export default function CsvRestoreProductsModal({
           // Strip UTF-8 BOM if present
           if (text.charCodeAt(0) === 0xFEFF) {
             text = text.slice(1);
+          }
+          if (text.trim().startsWith('{') || text.trim().startsWith('[')) {
+            processJsonBackup(text, file.name);
+            return;
           }
           parseCsvString(text, file.name);
         } catch (err) {
@@ -407,6 +491,7 @@ export default function CsvRestoreProductsModal({
   const selectedCount = parsedItems.filter(p => p.selected).length;
   const newCount = parsedItems.filter(p => !p.isExisting).length;
   const existingCount = parsedItems.filter(p => p.isExisting).length;
+  const imagesCount = parsedItems.filter(p => p.selected && Boolean(p.imageUrl)).length;
   const totalStockPieces = parsedItems.filter(p => p.selected).reduce((sum, p) => sum + (p.stock || 0), 0);
 
   // Execute Restore / Import
@@ -432,6 +517,8 @@ export default function CsvRestoreProductsModal({
           sellingPrice: item.sellingPrice || 0,
           stock: item.stock || 0,
           minStock: item.minStock || 2,
+          imageUrl: item.imageUrl || undefined,
+          description: item.description || undefined,
           isDeleted: false
         }));
 
@@ -445,12 +532,14 @@ export default function CsvRestoreProductsModal({
             sellingPrice: p.sellingPrice,
             stock: p.stock,
             minStock: p.minStock,
-            category: p.category || 'عام'
+            category: p.category || 'عام',
+            imageUrl: p.imageUrl,
+            description: p.description
           })));
         }
 
         soundManager.playSuccessChime();
-        showToast(`تمت استعادة واستبدال المخزون بنجاح بـ ${newProductList.length} صنف (${totalStockPieces} قطعة)!`, 'success');
+        showToast(`تمت استعادة المخزون بنجاح بـ ${newProductList.length} صنف${imagesCount > 0 ? ` (مع ${imagesCount} صورة)` : ''}!`, 'success');
         onClose();
         return;
       }
@@ -464,6 +553,8 @@ export default function CsvRestoreProductsModal({
         stock: number;
         minStock: number;
         category: string;
+        imageUrl?: string;
+        description?: string;
       }> = [];
 
       let updatedCount = 0;
@@ -483,7 +574,9 @@ export default function CsvRestoreProductsModal({
                 stock: updatedStock,
                 costPrice: item.costPrice > 0 ? item.costPrice : existingProd.costPrice,
                 sellingPrice: item.sellingPrice > 0 ? item.sellingPrice : existingProd.sellingPrice,
-                category: item.category || existingProd.category
+                category: item.category || existingProd.category,
+                imageUrl: item.imageUrl || existingProd.imageUrl,
+                description: item.description || existingProd.description
               };
               onUpdateProduct(updatedProd);
               updatedCount++;
@@ -499,7 +592,9 @@ export default function CsvRestoreProductsModal({
             costPrice: item.costPrice || 0,
             sellingPrice: item.sellingPrice || 0,
             stock: item.stock || 0,
-            minStock: item.minStock || 2
+            minStock: item.minStock || 2,
+            imageUrl: item.imageUrl || undefined,
+            description: item.description || undefined
           });
           addedCount++;
         }
@@ -584,33 +679,33 @@ export default function CsvRestoreProductsModal({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".csv,.txt,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                  accept=".csv,.txt,.xlsx,.xls,.json,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
                   onChange={handleFileChange}
                   className="hidden"
                 />
 
                 <div className="w-16 h-16 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center shadow-xs">
-                  <Upload className="w-8 h-8 animate-bounce" />
+                  <Upload className="w-8 h-8" />
                 </div>
 
                 <div>
                   <h3 className="text-base font-bold text-slate-900">
-                    اضغط لاختيار ملف كشف الأصناف أو اسحبه وأفلته هنا
+                    اضغط لاختيار ملف نسخة الأصناف أو اسحبه وأفلته هنا
                   </h3>
                   <p className="text-xs text-slate-500 mt-1">
-                    يدعم ملفات CSV العربية، كشوفات Excel (.xlsx, .xls)، وملفات التصدير من سند
+                    يدعم ملفات النسخة الاحتياطية للأصناف مع الصور (.json) وملفات CSV و Excel (.xlsx, .xls)
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                  <span className="px-2.5 py-1 rounded-lg bg-teal-50 text-teal-700 text-[11px] font-bold">
+                    🖼️ نسخة الأصناف بالصور (JSON)
+                  </span>
                   <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold">
                     📄 ملفات CSV
                   </span>
                   <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-[11px] font-bold">
                     📊 كشوفات Excel
-                  </span>
-                  <span className="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 text-[11px] font-bold">
-                    ✨ كشف جرد سند
                   </span>
                 </div>
               </div>
@@ -695,6 +790,12 @@ export default function CsvRestoreProductsModal({
                       <span className="text-blue-700 font-bold">🔵 {existingCount} صنف موجود مسبقاً</span>
                       <span className="text-slate-300">•</span>
                       <span className="text-slate-600 font-bold">📦 {totalStockPieces} قطعة محددة</span>
+                      {imagesCount > 0 && (
+                        <>
+                          <span className="text-slate-300">•</span>
+                          <span className="text-teal-700 font-bold">🖼️ {imagesCount} صورة منتج مرفقة</span>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -934,12 +1035,26 @@ export default function CsvRestoreProductsModal({
                               />
                             </td>
                             <td className="p-2 font-bold text-slate-900">
-                              <input
-                                type="text"
-                                value={item.name}
-                                onChange={(e) => handleUpdateItemField(item.id, 'name', e.target.value)}
-                                className="w-full bg-transparent border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:bg-white px-1 py-0.5 rounded focus:outline-none"
-                              />
+                              <div className="flex items-center gap-2">
+                                {item.imageUrl ? (
+                                  <img
+                                    src={item.imageUrl}
+                                    alt={item.name}
+                                    referrerPolicy="no-referrer"
+                                    className="w-7 h-7 rounded-lg object-cover border border-slate-200 shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-7 h-7 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                                    <ImageIcon className="w-3.5 h-3.5" />
+                                  </div>
+                                )}
+                                <input
+                                  type="text"
+                                  value={item.name}
+                                  onChange={(e) => handleUpdateItemField(item.id, 'name', e.target.value)}
+                                  className="w-full bg-transparent border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:bg-white px-1 py-0.5 rounded focus:outline-none"
+                                />
+                              </div>
                             </td>
                             <td className="p-2 font-mono text-[11px] text-slate-600">
                               <input

@@ -30,7 +30,7 @@ export const DEFAULT_SETTINGS: SystemSettings = {
     SAR: 140,
     USD: 530,
   },
-  appTheme: 'dark-luxury',
+  appTheme: 'light-clean',
   cardShape: 'soft',
   density: 'comfortable',
   deviceMode: 'mobile',

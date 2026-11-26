@@ -185,9 +185,12 @@ export default function CustomerStatementModal({
       if (!entry.description.toLowerCase().includes(q)) return false;
     }
 
-    const entryDateStr = new Date(entry.date).toISOString().split('T')[0];
-    if (dateFrom && entryDateStr < dateFrom) return false;
-    if (dateTo && entryDateStr > dateTo) return false;
+    const parsedDate = new Date(entry.date);
+    if (!isNaN(parsedDate.getTime())) {
+      const entryDateStr = parsedDate.toISOString().split('T')[0];
+      if (dateFrom && entryDateStr < dateFrom) return false;
+      if (dateTo && entryDateStr > dateTo) return false;
+    }
 
     return true;
   });
