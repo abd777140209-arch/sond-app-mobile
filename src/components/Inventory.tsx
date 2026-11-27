@@ -42,7 +42,6 @@ import { soundManager } from '../utils/sound';
 import { saveAndShareFile, exportToCSV } from '../utils/fileExport';
 import { safeStorage } from '../utils/safeStorage';
 import { compressImageFile } from '../utils/imageCompress';
-import { generateAndSharePDF } from '../services/pdfService';
 import BarcodeLabelPrinterModal from './BarcodeLabelPrinterModal';
 import CameraBarcodeScannerModal from './CameraBarcodeScannerModal';
 import { showToast } from '../utils/toast';
@@ -51,6 +50,7 @@ import BulkProductAddModal from './BulkProductAddModal';
 import SmartInvoiceScannerModal from './SmartInvoiceScannerModal';
 import CsvRestoreProductsModal from './CsvRestoreProductsModal';
 import BulkMinStockModal from './BulkMinStockModal';
+import InventoryPdfExportModal from './InventoryPdfExportModal';
 
 interface InventoryProps {
   products: Product[];
@@ -102,7 +102,7 @@ export default function Inventory({
   const [showSmartInvoiceScannerModal, setShowSmartInvoiceScannerModal] = useState(false);
   const [showCsvRestoreModal, setShowCsvRestoreModal] = useState(false);
   const [showBulkMinStockModal, setShowBulkMinStockModal] = useState(false);
-  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [showPdfExportModal, setShowPdfExportModal] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterLowStock, setFilterLowStock] = useState(false);
@@ -422,108 +422,10 @@ export default function Inventory({
     });
   };
 
-  // 📄 تصدير كشف جرد المستودع والمخزون بصيغة PDF معتمدة ومرتبة ككشف محاسبي
-  const handleExportPDF = async () => {
-    if (isExportingPdf) return;
-    setIsExportingPdf(true);
+  // 📄 فتح استوديو تخصيص واختيار صفوف كشف الجرد قبل تصدير PDF
+  const handleExportPDF = () => {
     soundManager.playScanBeep();
-    const listToExport = filteredProducts.length > 0 ? filteredProducts : activeProductsList;
-    const totalPiecesCount = listToExport.reduce((sum, p) => sum + (p.stock || 0), 0);
-    const totalSellingSum = listToExport.reduce((sum, p) => sum + ((p.stock || 0) * (p.sellingPrice || 0)), 0);
-    const totalCostSum = listToExport.reduce((sum, p) => sum + ((p.stock || 0) * (p.costPrice || 0)), 0);
-    const totalProfitSum = totalSellingSum - totalCostSum;
-    const lowCount = listToExport.filter(p => p.stock <= p.minStock).length;
-    const outOfStockCount = listToExport.filter(p => p.stock <= 0).length;
-
-    // إعداد الأعمدة المنسقة لكشف الجرد
-    const customColumns = [
-      { key: 'index', label: 'م', width: '35px', align: 'center' as const },
-      { key: 'name', label: 'اسم الصنف / المادة', align: 'right' as const },
-      { key: 'barcode', label: 'الباركود', width: '90px', align: 'center' as const },
-      { key: 'category', label: 'التصنيف', width: '75px', align: 'center' as const },
-      { key: 'stock', label: 'المخزون', width: '60px', align: 'center' as const },
-      { key: 'costPrice', label: 'سعر الشراء', width: '80px', align: 'center' as const },
-      { key: 'sellingPrice', label: 'سعر البيع', width: '80px', align: 'center' as const },
-      { key: 'totalCost', label: 'إجمالي الشراء', width: '95px', align: 'center' as const },
-      { key: 'totalSelling', label: 'إجمالي البيع', width: '95px', align: 'center' as const },
-      { key: 'profit', label: 'الأرباح', width: '85px', align: 'center' as const },
-      { key: 'status', label: 'الحالة', width: '85px', align: 'center' as const }
-    ];
-
-    // إعداد صفوف الكشف
-    const customRows: Record<string, string | number>[] = listToExport.map((p, idx) => {
-      const itemCost = p.costPrice || 0;
-      const itemSelling = p.sellingPrice || 0;
-      const totalItemCost = (p.stock || 0) * itemCost;
-      const totalItemSelling = (p.stock || 0) * itemSelling;
-      const totalItemProfit = totalItemSelling - totalItemCost;
-      const statusText = p.stock <= 0 ? '❌ نافد' : p.stock <= p.minStock ? '⚠️ منخفض' : '✅ متوفر';
-
-      return {
-        index: idx + 1,
-        name: p.name || 'صنف غير مسمى',
-        barcode: p.barcode || '—',
-        category: p.category || 'عام',
-        stock: p.stock || 0,
-        costPrice: isPrivacyMode ? '***' : `${itemCost.toLocaleString()} ${currency}`,
-        sellingPrice: `${itemSelling.toLocaleString()} ${currency}`,
-        totalCost: isPrivacyMode ? '***' : `${totalItemCost.toLocaleString()} ${currency}`,
-        totalSelling: `${totalItemSelling.toLocaleString()} ${currency}`,
-        profit: isPrivacyMode ? '***' : `${totalItemProfit.toLocaleString()} ${currency}`,
-        status: statusText
-      };
-    });
-
-    // إضافة صف الإجمالي النهائي المعتمد في ذيل جدول الجرد مباشرة
-    customRows.push({
-      index: 'الإجمالي',
-      name: `إجمالي الأصناف: ${listToExport.length} صنف`,
-      barcode: '—',
-      category: '—',
-      stock: totalPiecesCount,
-      costPrice: '—',
-      sellingPrice: '—',
-      totalCost: isPrivacyMode ? '***' : `${totalCostSum.toLocaleString()} ${currency}`,
-      totalSelling: `${totalSellingSum.toLocaleString()} ${currency}`,
-      profit: isPrivacyMode ? '***' : `${totalProfitSum.toLocaleString()} ${currency}`,
-      status: lowCount > 0 ? `⚠️ ${lowCount} بحاجة طلب` : '✅ مكتمل'
-    });
-
-    // شريط إحصائيات وبطاقات الإجماليات
-    const summaryBoxes = [
-      { label: 'عدد الأصناف', value: `${listToExport.length} صنف`, color: '#0284c7' },
-      { label: 'إجمالي القطع', value: `${totalPiecesCount} قطعة`, color: '#4f46e5' },
-      { label: 'إجمالي قيمة البضاعة (رأس المال)', value: isPrivacyMode ? '***' : `${totalCostSum.toLocaleString()} ${currency}`, color: '#0f172a' },
-      { label: 'القيمة البيعية للمخزون', value: `${totalSellingSum.toLocaleString()} ${currency}`, color: '#059669' },
-      { label: 'الأرباح المتوقعة', value: isPrivacyMode ? '***' : `${totalProfitSum.toLocaleString()} ${currency}`, color: '#16a34a' },
-      { label: 'الأصناف الناقصة', value: `${lowCount} صنف`, color: lowCount > 0 ? '#dc2626' : '#16a34a' }
-    ];
-
-    try {
-      await generateAndSharePDF({
-        title: 'كشف جرد المستودع والمخزون العام',
-        storeName: storeName || 'سند المحاسبي',
-        invoiceNumber: `جرد-${new Date().toISOString().slice(0, 10)}`,
-        customerName: 'إدارة المستودعات ومراقبة المخزون',
-        phone: '',
-        date: new Date().toLocaleDateString('ar-YE') + ' ' + new Date().toLocaleTimeString('ar-YE', { hour: '2-digit', minute: '2-digit' }),
-        paymentMethod: `كشف تفصيلي بأسعار الشراء والبيع وإجمالي قيمة البضاعة`,
-        orientation: 'l', // نمط أفقي (Landscape) لضمان اتساع ووضوح جميع الأعمدة بدقة
-        customColumns,
-        customRows,
-        summaryBoxes,
-        subtotal: isPrivacyMode ? '***' : `إجمالي قيمة البضاعة (الشراء): ${totalCostSum.toLocaleString()} ${currency}`,
-        discount: '0',
-        totalAmount: isPrivacyMode ? '***' : `${totalCostSum.toLocaleString()} ${currency}`,
-        notes: `كشف جرد رسمي مدقق (${listToExport.length} صنف، ${totalPiecesCount} قطعة مخزنية).`,
-        footerNote: '✨ كشف جرد المستودع المعتمد - نظام سند المحاسبي'
-      });
-      soundManager.playSuccessChime();
-    } catch (e) {
-      console.error('Inventory PDF Export Error:', e);
-    } finally {
-      setIsExportingPdf(false);
-    }
+    setShowPdfExportModal(true);
   };
 
   // 🎯 Export CSV Handler مرتب ككشف
@@ -921,24 +823,15 @@ export default function Inventory({
               <span>طباعة باركود 🖨️</span>
             </button>
 
-            {/* تصدير كشف PDF معتمد */}
+            {/* تصدير كشف PDF مخصص */}
             <button
               id="inventory_export_pdf_btn"
               onClick={handleExportPDF}
-              disabled={isExportingPdf}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer active:scale-95 ${
-                isExportingPdf
-                  ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
-                  : 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
-              }`}
-              title="تصدير كشف جرد المستودع كملف PDF معتمد"
+              className="px-2.5 py-1 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer active:scale-95 bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100"
+              title="تخصيص الصفوف والأعمدة وتصدير كشف PDF"
             >
-              {isExportingPdf ? (
-                <div className="w-3 h-3 border-2 border-rose-600 border-t-transparent rounded-full animate-spin" />
-              ) : (
-                <FileText className="w-3 h-3 text-rose-600" />
-              )}
-              <span>{isExportingPdf ? 'جاري التصدير...' : 'كشف PDF'}</span>
+              <FileText className="w-3 h-3 text-rose-600" />
+              <span>كشف PDF</span>
             </button>
 
             {/* تصدير إكسل Excel */}
@@ -1019,20 +912,11 @@ export default function Inventory({
                 <button
                   id="header_inventory_pdf_btn"
                   onClick={handleExportPDF}
-                  disabled={isExportingPdf}
-                  className={`px-2 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 cursor-pointer ${
-                    isExportingPdf
-                      ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
-                      : 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
-                  }`}
-                  title="تصدير كشف PDF"
+                  className="px-2 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 cursor-pointer bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100"
+                  title="تخصيص الصفوف والأعمدة وتصدير كشف PDF"
                 >
-                  {isExportingPdf ? (
-                    <div className="w-3 h-3 border-2 border-rose-600 border-t-transparent rounded-full animate-spin" />
-                  ) : (
-                    <FileText className="w-3 h-3 text-rose-600" />
-                  )}
-                  <span>{isExportingPdf ? 'جاري التصدير...' : 'PDF'}</span>
+                  <FileText className="w-3 h-3 text-rose-600" />
+                  <span>PDF</span>
                 </button>
                 <button
                   id="header_inventory_excel_btn"
@@ -1843,6 +1727,18 @@ export default function Inventory({
         currentFilteredCount={filteredProducts.length}
         filteredProductIds={filteredProducts.map(p => p.id)}
         onApplyBulkMinStock={handleApplyBulkMinStock}
+      />
+
+      {/* INTERACTIVE PDF EXPORT & ROW SELECTION STUDIO MODAL */}
+      <InventoryPdfExportModal
+        isOpen={showPdfExportModal}
+        onClose={() => setShowPdfExportModal(false)}
+        allProducts={activeProductsList}
+        filteredProducts={filteredProducts}
+        categories={categoriesList}
+        currency={currency}
+        storeName={storeName}
+        isPrivacyMode={isPrivacyMode}
       />
 
     </div>
