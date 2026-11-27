@@ -423,7 +423,8 @@ export default function Settings({
       appTheme: newTheme,
       cardShape,
       density,
-      deviceMode
+      deviceMode,
+      uiScale: settings.uiScale
     });
   };
 
@@ -617,6 +618,7 @@ export default function Settings({
       cardShape,
       density,
       deviceMode,
+      uiScale: settings.uiScale,
       backupFolderPath: backupFolderPath.trim() || 'Documents/SanadAccounting',
       localBackupSchedule,
       autoBackupOnExit,

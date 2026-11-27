@@ -30,7 +30,12 @@ import {
   Bot,
   Printer,
   Monitor,
-  Bell
+  Bell,
+  ArrowUp,
+  ArrowDown,
+  ChevronLeft,
+  ChevronRight,
+  Type
 } from 'lucide-react';
 import { SystemSettings, MaintenanceOrder, Product, UserAccount } from '../types';
 import { soundManager } from '../utils/sound';
@@ -53,6 +58,8 @@ interface NavigationProps {
   users?: UserAccount[];
   setCurrentUser?: (user: UserAccount) => void;
   onToggleDeviceMode?: () => void;
+  uiScale?: number;
+  onChangeUiScale?: (action: number | 'up' | 'down' | 'reset') => void;
   externalMenuOpen?: boolean;
   setExternalMenuOpen?: (open: boolean) => void;
 }
@@ -88,11 +95,14 @@ export default function Navigation({
   handleLogout,
   currentUser,
   onToggleDeviceMode,
+  uiScale = 1,
+  onChangeUiScale,
   externalMenuOpen,
   setExternalMenuOpen
 }: NavigationProps) {
   const [internalMenuOpen, setInternalMenuOpen] = useState(false);
   const [confirmingLogout, setConfirmingLogout] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
   const isMoreMenuOpen = externalMenuOpen !== undefined ? externalMenuOpen : internalMenuOpen;
   const setIsMoreMenuOpen = setExternalMenuOpen || setInternalMenuOpen;
@@ -339,38 +349,98 @@ export default function Navigation({
     return (
       <aside 
         id="desktop_navigation_rail" 
-        className="no-print w-64 bg-white border-l border-slate-200 px-3 py-4 flex flex-col justify-between shrink-0 overflow-y-auto"
+        className={`no-print ${isSidebarCollapsed ? 'w-[76px] px-2' : 'w-64 px-3'} bg-white border-l border-slate-200 py-4 flex flex-col justify-between shrink-0 overflow-y-auto transition-all duration-200`}
       >
         <div className="space-y-4">
-          {/* Quick Mode Switcher Banner */}
-          {onToggleDeviceMode && (
-            <div className="px-1">
+          {/* Sidebar Collapse Arrow + Quick Mode Switcher */}
+          <div className="px-0.5 space-y-2">
+            <div className="flex items-center gap-1.5">
+              {onToggleDeviceMode && !isSidebarCollapsed && (
+                <button
+                  type="button"
+                  onClick={onToggleDeviceMode}
+                  className="flex-1 flex items-center justify-between px-2.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 transition cursor-pointer min-w-0"
+                  title="التبديل السريع إلى واجهة الجوال"
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <Monitor className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span className="truncate">الكمبيوتر</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-md bg-white border border-slate-200 text-blue-600 font-bold whitespace-nowrap shrink-0">
+                    <Smartphone className="w-3 h-3" />
+                    <span>جوال</span>
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={onToggleDeviceMode}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 transition cursor-pointer"
-                title="التبديل السريع إلى واجهة الجوال"
+                onClick={() => {
+                  soundManager.playScanBeep();
+                  setIsSidebarCollapsed((prev) => !prev);
+                }}
+                className={`p-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 transition cursor-pointer shrink-0 flex items-center justify-center ${
+                  isSidebarCollapsed ? 'w-full' : ''
+                }`}
+                title={isSidebarCollapsed ? 'توسيع القائمة الجانبية' : 'تصغير القائمة الجانبية'}
+                aria-label={isSidebarCollapsed ? 'توسيع القائمة الجانبية' : 'تصغير القائمة الجانبية'}
               >
-                <span className="flex items-center gap-2">
-                  <Monitor className="w-4 h-4 text-blue-600" />
-                  <span>وضع الكمبيوتر</span>
-                </span>
-                <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md bg-white border border-slate-200 text-blue-600 font-bold whitespace-nowrap">
-                  <Smartphone className="w-3 h-3" />
-                  <span>للجوال</span>
-                </span>
+                {isSidebarCollapsed ? (
+                  <ChevronLeft className="w-4 h-4 text-blue-600" />
+                ) : (
+                  <ChevronRight className="w-4 h-4 text-blue-600" />
+                )}
               </button>
             </div>
-          )}
+
+            {onChangeUiScale && !isSidebarCollapsed && (
+              <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-[11px] font-bold text-slate-600 flex items-center gap-1 truncate">
+                  <Type className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span>حجم القوائم</span>
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onChangeUiScale('down')}
+                    disabled={uiScale <= 0.8}
+                    className="w-6 h-6 rounded-md bg-white border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                    title="تصغير حجم القوائم"
+                  >
+                    <ArrowDown className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeUiScale('reset')}
+                    className="min-w-[38px] text-center text-[11px] font-black font-mono tabular-nums text-blue-700 hover:underline cursor-pointer"
+                    title="إعادة الحجم الافتراضي 100%"
+                  >
+                    {Math.round(uiScale * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeUiScale('up')}
+                    disabled={uiScale >= 1.2}
+                    className="w-6 h-6 rounded-md bg-white border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                    title="تكبير حجم القوائم"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
           {/* Categorized Navigation Groups */}
           {filteredGroups.map((group) => (
             <div key={group.title} className="space-y-1">
-              <div className="px-2.5 pb-1">
-                <span className="text-[11px] font-extrabold text-slate-400 tracking-wide">
-                  {group.title}
-                </span>
-              </div>
+              {!isSidebarCollapsed && (
+                <div className="px-2.5 pb-1">
+                  <span className="text-[11px] font-extrabold text-slate-400 tracking-wide">
+                    {group.title}
+                  </span>
+                </div>
+              )}
               <nav className="flex flex-col gap-1">
                 {group.items.map((item) => {
                   const Icon = item.icon;
@@ -381,7 +451,10 @@ export default function Navigation({
                       key={item.id}
                       id={`tab_trigger_${item.id}`}
                       onClick={() => onNavigateAndCloseDrawer(item.id)}
-                      className={`group flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-all cursor-pointer w-full text-right ${
+                      title={item.label}
+                      className={`group flex items-center ${
+                        isSidebarCollapsed ? 'justify-center px-2 py-2.5' : 'justify-between px-3 py-2'
+                      } rounded-xl text-xs transition-all cursor-pointer w-full text-right ${
                         isActive
                           ? st.activeRow
                           : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 font-medium'
@@ -393,19 +466,21 @@ export default function Navigation({
                         }`}>
                           <Icon className="w-4 h-4" />
                         </div>
-                        <span className="truncate">{item.label}</span>
+                        {!isSidebarCollapsed && <span className="truncate">{item.label}</span>}
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {item.badgeCount !== undefined && item.badgeCount > 0 && (
-                          <span className="px-1.5 py-0.5 text-[10px] font-black font-mono tabular-nums bg-amber-500 text-white rounded-md">
-                            {item.badgeCount}
-                          </span>
-                        )}
-                        {item.protected && (isCashierMode || settings.isPinEnabled) && (
-                          <Lock className="w-3.5 h-3.5 text-amber-500" />
-                        )}
-                      </div>
+                      {!isSidebarCollapsed && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {item.badgeCount !== undefined && item.badgeCount > 0 && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-black font-mono tabular-nums bg-amber-500 text-white rounded-md">
+                              {item.badgeCount}
+                            </span>
+                          )}
+                          {item.protected && (isCashierMode || settings.isPinEnabled) && (
+                            <Lock className="w-3.5 h-3.5 text-amber-500" />
+                          )}
+                        </div>
+                      )}
                     </button>
                   );
                 })}
@@ -420,10 +495,13 @@ export default function Navigation({
             <button
               id="sidebar_logout_btn"
               onClick={() => setConfirmingLogout(true)}
-              className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 transition-all cursor-pointer text-right"
+              title="تسجيل الخروج وقفل الجلسة"
+              className={`w-full flex items-center ${
+                isSidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-3'
+              } py-2.5 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 transition-all cursor-pointer text-right`}
             >
               <LogOut className="w-4 h-4 shrink-0" />
-              <span>تسجيل الخروج وقفل الجلسة</span>
+              {!isSidebarCollapsed && <span>تسجيل الخروج وقفل الجلسة</span>}
             </button>
           ) : (
             <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
@@ -619,6 +697,49 @@ export default function Navigation({
                     <span>الكمبيوتر</span>
                   </span>
                 </button>
+              )}
+
+              {/* UI List & Font Scale Control inside Mobile Drawer */}
+              {onChangeUiScale && (
+                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="p-1.5 rounded-lg bg-blue-100 text-blue-700 shrink-0">
+                      <Type className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900">حجم القوائم والنصوص</div>
+                      <div className="text-[10px] text-slate-500">تصغير أو تكبير العرض داخل جميع الأقسام</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onChangeUiScale('down')}
+                      disabled={uiScale <= 0.8}
+                      className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-40 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                      title="تصغير القوائم"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeUiScale('reset')}
+                      className="min-w-[44px] py-1.5 px-2 rounded-xl bg-white border border-slate-200 text-xs font-black font-mono tabular-nums text-blue-700 cursor-pointer"
+                      title="إعادة للحجم الافتراضي 100%"
+                    >
+                      {Math.round(uiScale * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeUiScale('up')}
+                      disabled={uiScale >= 1.2}
+                      className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-40 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                      title="تكبير القوائم"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
               )}
 
               {/* Grouped Sections */}

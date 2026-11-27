@@ -260,6 +260,7 @@ export interface SystemSettings {
   cardShape?: CardShape;
   density?: DisplayDensity;
   deviceMode?: 'mobile' | 'desktop';
+  uiScale?: number;
   backupFolderPath?: string;
   localBackupSchedule?: BackupFrequency;
   autoBackupOnExit?: boolean;
