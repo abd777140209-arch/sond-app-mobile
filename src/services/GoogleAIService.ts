@@ -60,6 +60,29 @@ async function postJsonToBackend(path: string, payload: unknown, timeoutMs = 150
   }
 }
 
+export interface WebSource {
+  title: string;
+  uri: string;
+}
+
+export function buildRepairWebSearchLinks(query: string): WebSource[] {
+  const clean = encodeURIComponent(query.trim());
+  return [
+    {
+      title: `بحث Google عن: ${query.trim()}`,
+      uri: `https://www.google.com/search?q=${clean}`,
+    },
+    {
+      title: `شروحات فيديو YouTube: ${query.trim()}`,
+      uri: `https://www.youtube.com/results?search_query=${clean}`,
+    },
+    {
+      title: `منتديات XDA / حلول المبرمجين: ${query.trim()}`,
+      uri: `https://www.google.com/search?q=${encodeURIComponent(`site:xdaforums.com OR site:gsmhosting.com OR site:samfw.com ${query.trim()}`)}`,
+    },
+  ];
+}
+
 export interface PhoneDiagnosticResult {
   success: boolean;
   problem: string;
@@ -69,6 +92,7 @@ export interface PhoneDiagnosticResult {
   steps: string[];
   response: string;
   source?: 'gemini-cloud' | 'local-engine';
+  sources?: WebSource[];
 }
 
 export interface ParsedInvoiceItem {
@@ -247,11 +271,12 @@ function scoreMatch(targetText: string, keywords: string[]): number {
 }
 
 /**
- * 1. تشخيص أعطال الهواتف الذكية (هاردوير وسوفتوير وتفليش)
+ * 1. تشخيص أعطال الهواتف الذكية (هاردوير وسوفتوير وتفليش مع البحث السحابي في الإنترنت)
  */
-export async function diagnosePhoneIssue(symptoms: string): Promise<PhoneDiagnosticResult> {
-  const data = await postJsonToBackend('/api/ai/diagnose', { symptoms });
+export async function diagnosePhoneIssue(symptoms: string, skipCloud = false): Promise<PhoneDiagnosticResult> {
+  const data = skipCloud ? null : await postJsonToBackend('/api/ai/diagnose', { symptoms }, 30000);
   if (data && data.success && data.response) {
+    const cloudSources: WebSource[] = Array.isArray(data.sources) ? data.sources : [];
     return {
       success: true,
       problem: data.problem || 'تشخيص فني ذكي',
@@ -261,93 +286,154 @@ export async function diagnosePhoneIssue(symptoms: string): Promise<PhoneDiagnos
       steps: Array.isArray(data.steps) ? data.steps : [],
       response: data.response,
       source: 'gemini-cloud',
+      sources: cloudSources,
     };
   }
 
-  // Local Offline Fallback Phone Diagnostic Engine
+  // Smart Model-Aware Offline Fallback Phone Diagnostic Engine
   const lower = normalizeArabic(symptoms);
+  const webFallbackLinks = buildRepairWebSearchLinks(symptoms);
+
   if (lower.includes('شحن') || lower.includes('تسريب') || lower.includes('سحب') || lower.includes('باور') || lower.includes('شورت')) {
     return {
       success: true,
-      problem: 'عطل في دائرة الشحن والباور (آيسي الشحن / تسريب بالباور سبلاي)',
+      problem: `عطل دائرة الشحن والباور (${symptoms})`,
       category: 'hardware',
-      parts_needed: ['آيسي شحن', 'فلاتة شحن', 'بطارية'],
+      parts_needed: ['آيسي شحن', 'فلاتة شحن', 'بطارية', 'قاعدة شحن'],
       tools_recommended: ['Power Supply', 'USB Tester', 'Multimeter', 'Hot Air Station'],
       steps: [
         'توصيل الهاتف بالباور سبلاي وقياس السحب قبل وبعد الضغط على زر التشغيل.',
-        'فحص جهد VBUS على كونكتر الشحن (يجب أن يكون 5V مستقرة).',
-        'قياس المكثفات حول آيسي الشحن للتحقق من عدم وجود شورت صريح.'
+        'فحص جهد VBUS على كونكتر الشحن (5V) ومسار VBAT / VPH_PWR على البوردة.',
+        'قياس المكثفات حول آيسي الشحن (PMIC / Charging IC) للتحقق من عدم وجود شورت صريح.',
+        'اختبار فلاتة الشحن والبطارية بأخرى موثوقة قبل التسخين على البوردة.'
       ],
-      response: `النتيجة الفنية: يرجح وجود تسريب تيار أو عطل في آيسي الشحن/مسار VBUS.\n\nالأدوات الموصى بها: Power Supply + Multimeter + USB Tester.\n\nخطوات الفحص:\n1. قياس السحب على الباور سبلاي (إذا تجاوز 0.05A بدون تشغيل يوجد تسريب).\n2. فحص الممانعات على مسارات الشحن وكونكتر البطارية.\n3. تنظيف أو استبدال فلاتة الشحن ثم فحص آيسي الشحن.`,
+      response: `النتيجة الفنية لحالة (${symptoms}): يرجح وجود تسريب تيار أو عطل في آيسي الشحن/مسار VBUS أو مكثف به شورت جزئي.\n\nتعذر الاتصال بالخادم السحابي حالياً، لكن يمكنك فتح الروابط المباشرة بالأسفل للوصول لمخططات ومسارات الشحن لهذا الموديل على الإنترنت.`,
       source: 'local-engine',
+      sources: webFallbackLinks,
     };
   }
 
   if (lower.includes('frp') || lower.includes('حساب') || lower.includes('رمز') || lower.includes('نمط') || lower.includes('تفليش') || lower.includes('معلق') || lower.includes('سوفت') || lower.includes('imei')) {
+    const isSamsung = lower.includes('samsung') || lower.includes('سامسونج') || /\bs\d{1,2}\b|\ba\d{2}\b|\bj\d\b|\bnote\b/i.test(symptoms);
+    const isXiaomi = lower.includes('xiaomi') || lower.includes('شاومي') || lower.includes('redmi') || lower.includes('poco');
+    const isIphone = lower.includes('iphone') || lower.includes('ايفون') || lower.includes('ipad');
+
+    const modelSpecificSteps = isSamsung
+      ? [
+          'جرّب الدخول إلى شاشة مكالمة الطوارئ وكتابة الكود *#0*# لفتح قائمة الاختبار (Test Mode).',
+          'وصّل الهاتف بالكمبيوتر واستخدم أداة SamFW FRP Tool (خيار Remove FRP - Security Feb/Aug) أو UnlockTool لتفعيل ADB.',
+          'إن لم يستجب *#0*# في الإصدارات الأحدث، ادخل وضع Download Mode وتأكد من حماية KG/FRP واستخدم Android Utility أو Chimera/Z3X أو طريقة TestPoint / EDL حسب المعالج (Exynos أو Snapdragon).'
+        ]
+      : isXiaomi
+      ? [
+          'أدخل الهاتف في وضع Recovery وتحقق من إصدار MIUI/HyperOS في وضع Fastboot أو Assistant.',
+          'لتخطي FRP عبر المعالجات المدعومة استخدم وضع Sideload (MIAssistant) أو EDL TestPoint عبر UnlockTool / Hydra.',
+          'احرص على أخذ نسخة احتياطية لملفات الشبكة EFS/QCN قبل عمل Reset FRP.'
+        ]
+      : isIphone
+      ? [
+          'تحقق من حالة iCloud / FMI عبر الرقم التسلسلي أو IMEI أولاً.',
+          'أدخل الجهاز وضع Recovery أو DFU عبر أزرار الصوت والباور وافحصه على 3uTools.',
+          'لأخطاء التعليق على التفاحة مرر سوفتوير نظيف مع خيار Retain User Data أولاً إذا كانت البيانات مهمة.'
+        ]
+      : [
+          'تحديد نوع المعالج بدقة (MediaTek / Qualcomm / Exynos / Unisoc).',
+          'إدخال الهاتف وضع EDL أو BROM/Preloader أو Download Mode مع تعريفات USB الصحيحة.',
+          'أخذ نسخة احتياطية لملفات الشبكة (NVRAM/EFS) ثم تنفيذ تخطي FRP أو التفليش الرسمي.'
+        ];
+
     return {
       success: true,
-      problem: 'عطل نظام / تخطي حماية FRP أو إعادة تفليش الروم الرسمي',
+      problem: `تشخيص برمجي / تخطي حماية (${symptoms})`,
       category: 'software',
-      parts_needed: ['كابل بيانات أصلي'],
-      tools_recommended: ['UnlockTool', 'Pandora Box', 'Chimera Tool', 'Z3X Box'],
-      steps: [
-        'تحديد نوع المعالج (MediaTek / Qualcomm / Exynos / Unisoc).',
-        'إدخال الهاتف وضع EDL أو BROM/Preloader عبر TestPoint.',
-        'تخطي الحماية أو تفليش الفلاشة الرسمية المطابقة للإصدار.'
-      ],
-      response: `النتيجة الفنية: عطل برمجي (سوفتوير / تخطي حماية FRP أو تعليق على الشعار).\n\nالأدوات الموصى بها: UnlockTool / Pandora Box / Chimera Tool.\n\nخطوات الإصلاح:\n1. التأكد من تعريفات المعالج على الكمبيوتر.\n2. أخذ نسخة احتياطية لملفات الشبكة (NVRAM/EFS) قبل التفليش.\n3. تنفيذ فك الحماية أو تمرير الفلاشة الرسمية.`,
+      parts_needed: ['كابل بيانات أصلي (Type-C / Micro)'],
+      tools_recommended: isSamsung
+        ? ['SamFW FRP Tool', 'UnlockTool', 'Chimera Tool', 'Z3X Box', 'Odin']
+        : isIphone
+        ? ['3uTools', 'iTunes', 'UnlockTool']
+        : ['UnlockTool', 'Pandora Box', 'Chimera Tool', 'SP Flash Tool'],
+      steps: modelSpecificSteps,
+      response: `النتيجة الفنية لطلب (${symptoms}):\n\n${modelSpecificSteps.map((s, i) => `${i + 1}. ${s}`).join('\n')}\n\nتنويه: محرك السحابة غير متصل لحظياً؛ يمكنك استخدام الروابط المباشرة بالأسفل لعرض أحدث الشروحات والملفات لهذا الموديل على الإنترنت.`,
       source: 'local-engine',
+      sources: webFallbackLinks,
     };
   }
 
   if (lower.includes('شاشه') || lower.includes('سوداء') || lower.includes('لمس') || lower.includes('كسر') || lower.includes('اضاءه')) {
     return {
       success: true,
-      problem: 'عطل مجمع الشاشة واللمس أو دائرة الإضاءة (Backlight)',
+      problem: `عطل الشاشة أو الإضاءة (${symptoms})`,
       category: 'hardware',
-      parts_needed: ['شاشة', 'فلاتة شاشة', 'ديود إضاءة'],
+      parts_needed: ['شاشة', 'فلاتة شاشة', 'ديود/ملف إضاءة'],
       tools_recommended: ['سخان شاشات (Separator)', 'Multimeter', 'لاصق B7000 / T7000'],
       steps: [
         'فصل البطارية وتجربة شاشة موثوقة للتأكد من سلامة البوردة.',
-        'قياس ممانعات خطوط MIPI والإضاءة على كونكتر الشاشة.',
-        'تنظيف الكونكتر وتثبيت الشاشة الجديدة باحترافية.'
+        'قياس ممانعات خطوط MIPI وخطوط الإضاءة (Anode/Cathode) على كونكتر الشاشة.',
+        'تنظيف الكونكتر والتأكد من عدم فقدان أي فلتر أو مقاومة حوله قبل التثبيت.'
       ],
-      response: `النتيجة الفنية: تلف في الشاشة أو انقطاع في مسار الإضاءة/البيانات.\n\nالأدوات الموصى بها: جهاز تسخين الشاشات + Multimeter.\n\nخطوات الصيانة:\n1. تجربة شاشة جديدة قبل إزالة اللاصق.\n2. فحص ممانعات كونكتر الشاشة على البوردة.\n3. التثبيت النظيف واختبار اللمس والسطوع.`,
+      response: `النتيجة الفنية لحالة (${symptoms}): يرجح تلف الشاشة أو انقطاع في مسار الإضاءة/البيانات. راجع روابط المخططات بالأسفل للبحث عن مسار الشاشة الخاص بالموديل.`,
       source: 'local-engine',
+      sources: webFallbackLinks,
     };
   }
 
   return {
     success: true,
-    problem: 'فحص شامل لمكونات الهاتف الذكي',
+    problem: `فحص وتشخيص: ${symptoms}`,
     category: 'both',
     parts_needed: ['بطارية', 'فلاتة شحن', 'شاشة'],
     tools_recommended: ['Multimeter', 'Power Supply', 'UnlockTool'],
     steps: [
-      'قياس السحب الكهربائي على الباور سبلاي.',
+      'قياس السحب الكهربائي على الباور سبلاي وتحديد إن كان العطل هاردوير أم سوفتوير.',
       'فحص البوردة تحت الميكروسكوب للتأكد من عدم وجود أكسدة أو تلف مكونات.',
-      'قراءة حالة النظام والذاكرة عبر الكمبيوتر.'
+      'استخدام روابط البحث بالأسفل للوصول إلى مخطط الصيانة أو طريقة البرمجة الخاصة بالموديل.'
     ],
-    response: `النتيجة الفنية: يوصى ببدء الفحص الكهربائي على الباور سبلاي وقياس الممانعات الأساسية (VBAT / VPH_PWR) مع فحص تعرف الجهاز على الكمبيوتر.`,
+    response: `ملخص الفحص المبدئي لـ (${symptoms}): تعذر الوصول إلى Gemini AI السحابي حالياً، لذلك تم تجهيز خطوات الفحص المبدئية مع روابط البحث المباشر في الإنترنت والمواقع التقنية لهذا الموديل بالأسفل.`,
     source: 'local-engine',
+    sources: webFallbackLinks,
   };
 }
 
 /**
- * 2. المساعد الصوتي والنصي الذكي الخاص بمركز سند (متصل ببيانات المتجر الحية + محرك بحث محلي ذكي)
+ * 2. المساعد الصوتي والنصي الذكي الخاص بمركز سند (متصل ببيانات المتجر الحية + بحث جوجل + محرك بحث محلي ذكي)
  */
+export async function processVoiceAssistantQueryDetailed(
+  query: string,
+  storeContext?: StoreAIContext,
+  history?: Array<{ sender: 'user' | 'bot'; text: string }>
+): Promise<{ response: string; sources: WebSource[] }> {
+  // 1) Try Cloud Gemini AI via server proxy (with Google Search grounding + CORS for .exe/.apk)
+  const cloudData = await postJsonToBackend('/api/ai/chat', { query, storeContext, history }, 25000);
+  if (cloudData?.success && cloudData.response) {
+    return {
+      response: cloudData.response,
+      sources: Array.isArray(cloudData.sources) ? cloudData.sources : [],
+    };
+  }
+
+  const localText = await processVoiceAssistantLocalFallback(query, storeContext);
+  const isTech = /(frp|تخطي|تفليش|فلاش|روم|سوفت|صيانة|عطل|مشكلة|لا يشحن|لا يعمل|شاشة|بطارية|واي فاي|شبكة|ايفون|سامسونج|شاومي|ريدمي|هواوي|انفينكس|تكنو|اونور|samsung|iphone|xiaomi|edl|brom|dfu|imei|بوكس|شورت|تسريب|باور)/i.test(
+    query
+  );
+  return {
+    response: localText,
+    sources: isTech ? buildRepairWebSearchLinks(query) : [],
+  };
+}
+
 export async function processVoiceAssistantQuery(
   query: string,
   storeContext?: StoreAIContext,
   history?: Array<{ sender: 'user' | 'bot'; text: string }>
 ): Promise<string> {
-  // 1) Try Cloud Gemini AI via server proxy (works on Web AND installed .exe/.apk with CORS)
-  const cloudData = await postJsonToBackend('/api/ai/chat', { query, storeContext, history });
-  if (cloudData?.success && cloudData.response) {
-    return cloudData.response;
-  }
+  const detailed = await processVoiceAssistantQueryDetailed(query, storeContext, history);
+  return detailed.response;
+}
 
-  // 2) Smart Live-Context Local Search & Query Engine (for offline / standalone desktop & mobile)
+async function processVoiceAssistantLocalFallback(
+  query: string,
+  storeContext?: StoreAIContext
+): Promise<string> {
   const qNorm = normalizeArabic(query);
   const curr = storeContext?.currency || 'ر.ي';
   const products = storeContext?.products || [];

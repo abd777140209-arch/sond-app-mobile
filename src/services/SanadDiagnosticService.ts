@@ -8,7 +8,7 @@
  * خدمة التشخيص الفني للهواتف وفحص القطع في المخزون الفعلي وربط السلة
  */
 
-import { diagnosePhoneIssue, getBackendApiUrl } from './GoogleAIService';
+import { diagnosePhoneIssue, getBackendApiUrl, WebSource } from './GoogleAIService';
 
 const getHeaders = (token?: string) => ({
   'Content-Type': 'application/json',
@@ -27,6 +27,7 @@ export interface DiagnosticResult {
   issueCategory?: string;
   suggestedParts?: string[];
   source?: 'gemini-cloud' | 'local-engine';
+  sources?: WebSource[];
 }
 
 export interface InventoryCheckResult {
@@ -50,23 +51,33 @@ export const diagnoseVehicleProblem = async (
   symptoms: string
 ): Promise<DiagnosticResult> => {
   const endpoint = apiBaseUrl ? `${apiBaseUrl.replace(/\/+$/, '')}/api/ai/diagnose` : getBackendApiUrl('/api/ai/diagnose');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
   try {
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: getHeaders(token),
-      body: JSON.stringify({ symptoms })
+      body: JSON.stringify({ symptoms }),
+      signal: controller.signal
     });
 
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok || !contentType.includes('application/json')) {
+      throw new Error('Backend JSON unavailable');
+    }
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'فشل في الحصول على التشخيص');
+    if (!data?.success || !data?.response) {
+      throw new Error(data?.error || 'فشل في الحصول على التشخيص');
+    }
     return {
       ...data,
       recommended_actions: data.steps || data.recommended_actions,
-      source: 'gemini-cloud'
+      source: 'gemini-cloud',
+      sources: Array.isArray(data.sources) ? data.sources : []
     };
   } catch (error: any) {
     console.warn('Backend API unavailable, falling back to phone diagnostic service:', error);
-    const res = await diagnosePhoneIssue(symptoms);
+    const res = await diagnosePhoneIssue(symptoms, true);
     return {
       success: res.success,
       problem: res.problem,
@@ -75,8 +86,11 @@ export const diagnoseVehicleProblem = async (
       tools_recommended: res.tools_recommended,
       recommended_actions: res.steps,
       response: res.response,
-      source: res.source
+      source: res.source,
+      sources: res.sources || []
     };
+  } finally {
+    clearTimeout(timer);
   }
 };
 

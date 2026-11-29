@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  Mic, MicOff, Send, Bot, User, Volume2, VolumeX, Loader2, X, Sparkles, Trash2
+  Mic, MicOff, Send, Bot, User, Volume2, VolumeX, Loader2, X, Sparkles, Trash2, Globe, ExternalLink
 } from 'lucide-react';
-import { processVoiceAssistantQuery, StoreAIContext } from '../services/GoogleAIService';
+import { processVoiceAssistantQueryDetailed, StoreAIContext, WebSource } from '../services/GoogleAIService';
 import { showToast } from '../utils/toast';
 
 export interface SanadVoiceAssistantProps {
@@ -20,6 +20,7 @@ export interface MessageItem {
   timestamp: string;
   confidence?: number;
   sources?: string[];
+  webSources?: WebSource[];
   isError?: boolean;
 }
 
@@ -185,12 +186,17 @@ export const SanadVoiceAssistant: React.FC<SanadVoiceAssistantProps> = ({
     setLoading(true);
 
     try {
-      const botResponseText = await processVoiceAssistantQuery(query.trim(), storeContext, historySnapshot);
+      const { response: botResponseText, sources: webSources } = await processVoiceAssistantQueryDetailed(
+        query.trim(),
+        storeContext,
+        historySnapshot
+      );
 
       const botMsg: MessageItem = {
         id: Date.now() + 1,
         sender: 'bot',
         text: botResponseText,
+        webSources,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
 
@@ -327,6 +333,29 @@ export const SanadVoiceAssistant: React.FC<SanadVoiceAssistantProps> = ({
               </div>
 
               <p className="text-xs leading-relaxed whitespace-pre-wrap">{msg.text.replace(/\*\*/g, '')}</p>
+
+              {msg.sender === 'bot' && msg.webSources && msg.webSources.length > 0 && (
+                <div className="mt-2.5 pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1">
+                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <Globe className="w-3 h-3 text-blue-500" />
+                    <span>مصادر من الإنترنت:</span>
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {msg.webSources.map((src, sIdx) => (
+                      <a
+                        key={sIdx}
+                        href={src.uri}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-blue-50 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-blue-600 dark:text-blue-400 inline-flex items-center gap-1 max-w-full"
+                      >
+                        <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                        <span className="truncate max-w-[180px]">{src.title}</span>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {msg.sender === 'bot' && !msg.isError && (
                 <button

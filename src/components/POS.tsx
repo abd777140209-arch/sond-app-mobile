@@ -768,11 +768,11 @@ export default function POS({
         </div>
       )}
 
-      {/* 2. MAIN TWO-PANE WORKSPACE: VISUAL PRODUCTS CATALOG + LIVE CHECKOUT */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+      {/* 2. MAIN VERTICAL WORKSPACE: FULL-WIDTH PRODUCTS CATALOG ABOVE + PERMANENT CHECKOUT BELOW */}
+      <div className="space-y-4">
 
-        {/* CATALOG ZONE (7 cols on XL) */}
-        <div className="xl:col-span-7 space-y-3.5">
+        {/* CATALOG ZONE (Always 100% Full Screen Width) */}
+        <div className="w-full space-y-3.5">
 
           {/* Search, Barcode & View Switcher Card */}
           <div className="p-3.5 sm:p-4 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-3">
@@ -895,7 +895,7 @@ export default function POS({
                 )}
               </div>
             ) : catalogViewMode === 'grid' ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3 max-h-[540px] overflow-y-auto pl-1">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3 max-h-[540px] overflow-y-auto pl-1">
                 {filteredProducts.map(product => {
                   const inCartItem = cart.find(i => i.productId === product.id);
                   const isOutOfStock = product.stock <= 0;
@@ -1085,8 +1085,8 @@ export default function POS({
           </div>
         </div>
 
-        {/* CHECKOUT & GRAND TOTAL ZONE (5 cols on XL) */}
-        <div className="xl:col-span-5 space-y-3.5">
+        {/* CHECKOUT & GRAND TOTAL ZONE (Always Permanently Below Products) */}
+        <div className="w-full space-y-3.5">
 
           {/* Hero Checkout Panel */}
           <div className="p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-4">
@@ -1137,26 +1137,29 @@ export default function POS({
               </div>
             </div>
 
-            {/* Cart Header & Clear Button */}
-            <div className="flex justify-between items-center pb-2 border-b border-slate-100">
-              <div className="flex items-center gap-2">
-                <ShoppingCart className="w-4 h-4 text-blue-600" />
-                <h3 className="text-sm font-black text-slate-900">سلة الفاتورة الحالية</h3>
-              </div>
+            {/* Cart Items + Payment/Checkout Split inside Bottom Panel on Wide Screens */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              <div className="lg:col-span-7 space-y-3">
+                {/* Cart Header & Clear Button */}
+                <div className="flex justify-between items-center pb-2 border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <ShoppingCart className="w-4 h-4 text-blue-600" />
+                    <h3 className="text-sm font-black text-slate-900">سلة الفاتورة الحالية</h3>
+                  </div>
 
-              {cart.length > 0 && (
-                <button
-                  type="button"
-                  onClick={clearCart}
-                  className="text-xs font-bold text-rose-600 hover:bg-rose-50 px-2.5 py-1 rounded-lg transition cursor-pointer"
-                >
-                  فاتورة جديدة / مسح
-                </button>
-              )}
-            </div>
+                  {cart.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearCart}
+                      className="text-xs font-bold text-rose-600 hover:bg-rose-50 px-2.5 py-1 rounded-lg transition cursor-pointer"
+                    >
+                      فاتورة جديدة / مسح
+                    </button>
+                  )}
+                </div>
 
-            {/* Cart Items with Product Thumbnails */}
-            <div className="space-y-2.5 max-h-[300px] overflow-y-auto pl-1">
+                {/* Cart Items with Product Thumbnails */}
+                <div className="space-y-2.5 max-h-[340px] overflow-y-auto pl-1">
               {cart.length === 0 ? (
                 <div className="py-10 text-center text-slate-400 text-xs space-y-1.5">
                   <ShoppingCart className="w-8 h-8 mx-auto opacity-35" />
@@ -1301,10 +1304,11 @@ export default function POS({
                   );
                 })
               )}
-            </div>
+                </div>
+              </div>
 
-            {/* Payment Method, Customer, Discount & Cash Change */}
-            <div className="space-y-3 pt-3 border-t border-slate-100">
+              {/* Payment Method, Customer, Discount & Cash Change */}
+              <div className="lg:col-span-5 space-y-3 pt-3 lg:pt-0 border-t lg:border-t-0 lg:border-r border-slate-100 lg:pr-4">
 
               {/* Payment Methods Grid */}
               <div className="space-y-1.5">
@@ -1560,6 +1564,7 @@ export default function POS({
                   </button>
                 )}
               </div>
+            </div>
             </div>
           </div>
 

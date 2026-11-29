@@ -8,7 +8,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,6 +28,205 @@ function getAIClient(): GoogleGenAI | null {
       },
     },
   });
+}
+
+let googleSearchQuotaBlockedUntil = 0;
+
+async function runModelSequence(
+  ai: GoogleGenAI,
+  params: { contents: any; config?: any },
+  preferredModels: string[],
+  maxAttemptsPerModel = 1
+) {
+  let lastError: any;
+  for (const model of preferredModels) {
+    for (let attempt = 0; attempt < maxAttemptsPerModel; attempt++) {
+      try {
+        const res = await Promise.race([
+          ai.models.generateContent({
+            model,
+            contents: params.contents,
+            config: params.config,
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`TIMEOUT_${model}_14S`)), 14000)
+          ),
+        ]);
+        const txt = res?.text?.trim();
+        if (!txt) {
+          console.warn(`[AI] Empty response from ${model}, finishReason:`, res?.candidates?.[0]?.finishReason);
+          throw new Error(`EMPTY_RESPONSE_${model}`);
+        }
+        return res;
+      } catch (err: any) {
+        lastError = err;
+        const msg = String(err?.message || err || '');
+        console.warn(`[AI] ${model} attempt ${attempt + 1} failed:`, msg.slice(0, 180));
+        const isTimeout = msg.includes('TIMEOUT_');
+        const isTransient =
+          isTimeout ||
+          msg.includes('503') ||
+          msg.includes('UNAVAILABLE') ||
+          msg.includes('429') ||
+          msg.includes('RESOURCE_EXHAUSTED') ||
+          msg.includes('high demand') ||
+          msg.includes('overloaded') ||
+          msg.includes('EMPTY_RESPONSE_');
+        if (!isTransient) throw err;
+        if (isTimeout) break;
+        if (attempt + 1 < maxAttemptsPerModel) {
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      }
+    }
+  }
+  throw lastError;
+}
+
+async function generateContentWithRetry(
+  ai: GoogleGenAI,
+  params: { contents: any; config?: any },
+  preferredModels: string[] = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+) {
+  const hasTools = Boolean(params.config?.tools);
+  const canTryToolsNow = hasTools && Date.now() > googleSearchQuotaBlockedUntil;
+
+  if (canTryToolsNow) {
+    try {
+      // Single fast attempt with Google Search tool so free-tier quota limits don't stall responses
+      return await runModelSequence(ai, params, [preferredModels[0]], 1);
+    } catch (err: any) {
+      const msg = String(err?.message || err || '');
+      if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('403')) {
+        googleSearchQuotaBlockedUntil = Date.now() + 5 * 60 * 1000;
+      }
+    }
+  }
+
+  if (hasTools) {
+    const fallbackConfig = { ...params.config };
+    delete fallbackConfig.tools;
+    return await runModelSequence(
+      ai,
+      {
+        contents: params.contents,
+        config: Object.keys(fallbackConfig).length > 0 ? fallbackConfig : undefined,
+      },
+      preferredModels,
+      2
+    );
+  }
+
+  return await runModelSequence(ai, params, preferredModels, 2);
+}
+
+function extractGroundingSources(response: any): Array<{ title: string; uri: string }> {
+  const rawChunks = response?.candidates?.[0]?.groundingMetadata?.groundingChunks;
+  if (!Array.isArray(rawChunks)) return [];
+  const seen = new Set<string>();
+  const sources: Array<{ title: string; uri: string }> = [];
+  for (const chunk of rawChunks) {
+    const uri = chunk?.web?.uri;
+    if (typeof uri === 'string' && uri.startsWith('http') && !seen.has(uri)) {
+      seen.add(uri);
+      sources.push({
+        title: String(chunk.web.title || uri).trim(),
+        uri: uri.trim(),
+      });
+    }
+    if (sources.length >= 6) break;
+  }
+  return sources;
+}
+
+async function fetchLiveRepairWebSources(rawQuery: string): Promise<Array<{ title: string; uri: string }>> {
+  const cleanQuery = rawQuery.replace(/\s+/g, ' ').trim();
+  if (!cleanQuery) return [];
+
+  const results: Array<{ title: string; uri: string }> = [];
+  const seen = new Set<string>();
+  const pushSource = (title: string, uri: string) => {
+    if (!uri || !uri.startsWith('http') || seen.has(uri)) return;
+    seen.add(uri);
+    results.push({ title: title.trim(), uri: uri.trim() });
+  };
+
+  const brandNormalizedQuery = cleanQuery
+    .replace(/آيفون|ايفون/gi, 'iphone')
+    .replace(/ايباد|آيباد/gi, 'ipad')
+    .replace(/سامسونج|جالاكسي|جلاكسي/gi, 'samsung')
+    .replace(/شاومي/gi, 'xiaomi')
+    .replace(/ريدمي/gi, 'redmi')
+    .replace(/هواوي/gi, 'huawei')
+    .replace(/انفينكس/gi, 'infinix')
+    .replace(/تكنو/gi, 'tecno')
+    .replace(/اونور/gi, 'honor')
+    .replace(/ريلمي/gi, 'realme');
+
+  // Extract ASCII model tokens (e.g., "s9", "a54", "iphone 13", "redmi note 12") for iFixit hardware lookup
+  const asciiTokens = (brandNormalizedQuery.match(/[a-zA-Z0-9][a-zA-Z0-9+\-_]*/g) || [])
+    .filter((t) => !['frp', 'usb', 'rom', 'edl', 'brom', 'dfu', 'imei'].includes(t.toLowerCase()))
+    .slice(0, 4)
+    .join(' ');
+
+  const hasBrandOrLetters = /[a-zA-Z]{2,}/.test(asciiTokens);
+  const isHardwareIntent =
+    hasBrandOrLetters &&
+    !/(frp|جوجل|تخطي|حساب|تفليش|فلاش|روم|سوفت|سوفتوير|فورمات|icloud|unlock)/i.test(cleanQuery);
+
+  const ytPromise = fetch(
+    `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanQuery)}`,
+    {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      signal: AbortSignal.timeout(3500),
+    }
+  )
+    .then((r) => r.text())
+    .then((html) => {
+      const matches = [
+        ...html.matchAll(/"videoId":"([A-Za-z0-9_-]{11})"[\s\S]{0,600}?"title":\{"runs":\[\{"text":"([^"]{4,140})"/g),
+      ];
+      for (const m of matches.slice(0, 3)) {
+        const videoTitle = m[2].replace(/\\u0026/g, '&').replace(/\\"/g, '"');
+        pushSource(`فيديو شرح (YouTube): ${videoTitle}`, `https://www.youtube.com/watch?v=${m[1]}`);
+      }
+    })
+    .catch(() => {});
+
+  const ifixitPromise =
+    isHardwareIntent && asciiTokens.length >= 2
+      ? fetch(
+          `https://www.ifixit.com/api/2.0/suggest/${encodeURIComponent(asciiTokens)}?doctypes=guide`,
+          { signal: AbortSignal.timeout(3000) }
+        )
+          .then((r) => r.json())
+          .then((data: any) => {
+            const guides = Array.isArray(data?.results) ? data.results.slice(0, 2) : [];
+            for (const g of guides) {
+              if (g?.url && g?.title) {
+                pushSource(`دليل فك وصيانة (iFixit): ${g.title}`, String(g.url));
+              }
+            }
+          })
+          .catch(() => {})
+      : Promise.resolve();
+
+  await Promise.allSettled([ytPromise, ifixitPromise]);
+
+  // Ensure technical forum & Google search links are always available alongside live video/guide results
+  pushSource(`بحث Google المباشر: ${cleanQuery}`, `https://www.google.com/search?q=${encodeURIComponent(cleanQuery)}`);
+  pushSource(
+    `شروحات المبرمجين ومنتديات XDA / GSMHosting`,
+    `https://www.google.com/search?q=${encodeURIComponent(`${cleanQuery} site:xdaforums.com OR site:forum.gsmhosting.com OR site:samfw.com`)}`
+  );
+
+  return results.slice(0, 6);
+}
+
+function isTechnicalOrWebQuery(query: string): boolean {
+  return /(frp|تخطي|تفليش|فلاش|روم|سوفت|صيانة|عطل|مشكلة|لا يشحن|لا يعمل|شاشة|بطارية|واي فاي|شبكة|ايفون|سامسونج|شاومي|ريدمي|هواوي|انفينكس|تكنو|اونور|ابل|جوجل|بوكس|فك|ايكلاود|samsung|iphone|xiaomi|huawei|edl|brom|dfu|imei|samfw|unlocktool|مواقع|انترنت|النت|رابط|فيديو|بحث|شرح|طريقة)/i.test(
+    query
+  );
 }
 
 async function startServer() {
@@ -173,23 +372,34 @@ ${ctxJson}
 تعليمات الإجابة:
 1. عندما يسأل المستخدم عن أي صنف أو كميته أو سعره أو تواجده (مثل "كم موجود خلفيات" أو "سعر شاحن")، ابحث بمرونة في قائمة products (مع مراعاة الجمع والمفرد وتطابق الكلمات العربية) وأعطه الكمية والسعر الدقيقين، وإذا لم يوجد الصنف أخبره بعدم وجوده واقترح أقرب أصناف مشابهة إن وجدت.
 2. عندما يسأل عن عميل أو مورد أو فاتورة أو كرت صيانة، ابحث في القوائم المرسلة وأعطه الأرقام الحقيقية بدقة دون اختراع أي رقم غير موجود.
-3. عندما يسأل عن أعطال هواتف أو سوفتوير أو أسئلة عامة، أجب بخبرة هندسية وعملية شاملة.
+3. عندما يسأل عن أعطال هواتف، تخطي FRP، تفليش، صيانة، أو حلول تقنية: استخدم أداة البحث في جوجل (Google Search) للوصول إلى أحدث الخطوات والطرق الدقيقة والمجربة لهذا الموديل تحديداً، واشرح له الخطوات العملية بالتفصيل.
       `.trim();
 
       const prompt = recentHistory
         ? `سياق المحادثة الأخير:\n${recentHistory}\n\nسؤال المستخدم الحالي: ${query}`
         : query;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          systemInstruction,
-        },
-      });
+      const shouldFetchWeb = isTechnicalOrWebQuery(query);
+      const [response, liveWebSources] = await Promise.all([
+        generateContentWithRetry(ai, {
+          contents: prompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            tools: [{ googleSearch: {} }],
+          },
+        }),
+        shouldFetchWeb ? fetchLiveRepairWebSources(query) : Promise.resolve([]),
+      ]);
 
-      const text = (response.text || '').trim();
-      return res.json({ success: true, response: text });
+      const text = (response.text || '').replace(/\*\*/g, '').trim();
+      const groundingSources = extractGroundingSources(response);
+      const mergedMap = new Map<string, { title: string; uri: string }>();
+      for (const s of [...groundingSources, ...liveWebSources]) {
+        if (!mergedMap.has(s.uri)) mergedMap.set(s.uri, s);
+      }
+      const sources = Array.from(mergedMap.values()).slice(0, 6);
+      return res.json({ success: true, response: text, sources });
     } catch (err: any) {
       console.error('[API /api/ai/chat] Error:', err?.message || err);
       return res.status(500).json({
@@ -199,7 +409,7 @@ ${ctxJson}
     }
   });
 
-  // 2. Phone Hardware & Software Diagnostic Engine (Structured JSON)
+  // 2. Phone Hardware & Software Diagnostic Engine (Web Search Grounded + Structured Parsing)
   app.post('/api/ai/diagnose', async (req, res) => {
     const { symptoms } = req.body || {};
     if (!symptoms || typeof symptoms !== 'string') {
@@ -215,61 +425,75 @@ ${ctxJson}
     }
 
     try {
-      const prompt = `
-أنت كبير مهندسي صيانة وبرمجة الهواتف الذكية (iPhone, Samsung, Xiaomi, Honor, Realme, Infinix, Tecno).
-الأعراض المقدمة من الفني:
-"${symptoms}"
+      const liveWebSources = await fetchLiveRepairWebSources(symptoms);
+      const webContextSummary =
+        liveWebSources.length > 0
+          ? `\nمراجع وشروحات متوفرة من الإنترنت لنفس الموضوع:\n${liveWebSources.map((s) => `- ${s.title}`).join('\n')}`
+          : '';
 
-حلل العطل بدقة عالية وأرجع تشخيصاً فنياً عملياً باللغة العربية يتضمن المشكلة الرئيسية، التصنيف، قطع الغيار المطلوبة، الأدوات/البوكسات الموصى بها، وخطوات الإصلاح المرتبة.
+      const prompt = `
+أنت كبير مهندسي صيانة وبرمجة الهواتف الذكية في مركز صيانة معتمد (iPhone, Samsung, Xiaomi, Honor, Realme, Infinix, Tecno, Huawei).
+يسألك فني صيانة عن العطل أو المشكلة التالية لمساعدة مالك الجهاز الشرعي في المركز:
+"${symptoms}"
+${webContextSummary}
+
+مهم جداً: اكتب جميع القيم والنصوص والمصفوفات باللغة العربية الواضحة (مع إبقاء أسماء البرامج والأكواد التقنية مثل SamFW Tool أو *#0*# واضحة داخل الشرح العربي، وبدون استخدام علامات ** أو ###):
+- problem: عنوان عربي دقيق للعطل مع الموديل ونوع المعالج إن وجد
+- category: software أو hardware أو both
+- parts_needed: مصفوفة قطع الغيار أو المستلزمات المطلوب فحصها باللغة العربية
+- tools_recommended: مصفوفة الأدوات والبوكسات والبرامج الموصى بها
+- steps: مصفوفة خطوات فحص وإصلاح عملية ومرتبة باللغة العربية بالتفصيل لهذا الموديل تحديداً (مثل أكواد الاختبار *#0*# أو وضع Download Mode / EDL / BROM / DFU)
+- response: تقرير فني عربي شامل وواضح يشرح السبب الفني وطرق الحل العملية المتاحة خطوة بخطوة وتحذيرات الأمان.
       `.trim();
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateContentWithRetry(ai, {
         contents: prompt,
         config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
             properties: {
-              problem: { type: Type.STRING, description: 'عنوان المشكلة الفنية المرجحة' },
-              category: { type: Type.STRING, description: 'hardware or software or both' },
-              parts_needed: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'قطع الغيار المحتملة بالاسم العربي/التجاري الشائع في المخزن',
-              },
-              tools_recommended: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'الأدوات أو البوكسات الموصى بها مثل UnlockTool, Pandora, Power Supply',
-              },
-              steps: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'خطوات الفحص والإصلاح بالترتيب',
-              },
-              response: {
-                type: Type.STRING,
-                description: 'تقرير فني عربي مفصل ومنسق يشرح العطل وخطوات القياس والإصلاح',
-              },
+              problem: { type: Type.STRING },
+              category: { type: Type.STRING },
+              parts_needed: { type: Type.ARRAY, items: { type: Type.STRING } },
+              tools_recommended: { type: Type.ARRAY, items: { type: Type.STRING } },
+              steps: { type: Type.ARRAY, items: { type: Type.STRING } },
+              response: { type: Type.STRING },
             },
-            required: ['problem', 'category', 'parts_needed', 'tools_recommended', 'steps', 'response'],
+            required: ['problem', 'category', 'steps', 'response'],
           },
         },
       });
 
-      const parsed = JSON.parse((response.text || '{}').trim());
+      const rawText = (response.text || '{}').replace(/\*\*/g, '').trim();
+      let parsed: any = {};
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = {
+          problem: `تشخيص وحل: ${symptoms}`,
+          category: 'both',
+          parts_needed: [],
+          tools_recommended: [],
+          steps: [],
+          response: rawText,
+        };
+      }
+
+      const rawCategory = String(parsed.category || '').toLowerCase();
       const normalizedCategory =
-        parsed.category === 'software' || parsed.category === 'both' ? parsed.category : 'hardware';
+        rawCategory.includes('software') ? 'software' : rawCategory.includes('both') ? 'both' : 'hardware';
 
       return res.json({
         success: true,
-        problem: parsed.problem || 'تشخيص فني ذكي',
+        problem: parsed.problem || `تشخيص وحل: ${symptoms}`,
         category: normalizedCategory,
-        parts_needed: Array.isArray(parsed.parts_needed) ? parsed.parts_needed : [],
-        tools_recommended: Array.isArray(parsed.tools_recommended) ? parsed.tools_recommended : [],
-        steps: Array.isArray(parsed.steps) ? parsed.steps : [],
-        response: parsed.response || '',
+        parts_needed: Array.isArray(parsed.parts_needed) ? parsed.parts_needed.slice(0, 8) : [],
+        tools_recommended: Array.isArray(parsed.tools_recommended) ? parsed.tools_recommended.slice(0, 8) : [],
+        steps: Array.isArray(parsed.steps) ? parsed.steps.slice(0, 10) : [],
+        response: String(parsed.response || '').replace(/\*\*/g, '').trim(),
+        sources: liveWebSources,
       });
     } catch (err: any) {
       console.error('[API /api/ai/diagnose] Error:', err?.message || err);
@@ -310,8 +534,7 @@ ${ctxJson}
 - إن لم يوجد باركود اتركه نصاً فارغاً "".
       `.trim();
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateContentWithRetry(ai, {
         contents: {
           parts: [
             {
@@ -398,8 +621,7 @@ ${ctxJson}
 العملاء المتاحين: ${JSON.stringify(compactCustomers)}
       `.trim();
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateContentWithRetry(ai, {
         contents: prompt,
         config: {
           responseMimeType: 'application/json',
