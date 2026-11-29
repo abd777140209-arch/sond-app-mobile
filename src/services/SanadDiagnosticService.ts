@@ -8,7 +8,7 @@
  * خدمة التشخيص الفني للهواتف وفحص القطع في المخزون الفعلي وربط السلة
  */
 
-import { diagnosePhoneIssue } from './GoogleAIService';
+import { diagnosePhoneIssue, getBackendApiUrl } from './GoogleAIService';
 
 const getHeaders = (token?: string) => ({
   'Content-Type': 'application/json',
@@ -49,22 +49,9 @@ export const diagnoseVehicleProblem = async (
   token: string,
   symptoms: string
 ): Promise<DiagnosticResult> => {
-  if (!apiBaseUrl) {
-    const res = await diagnosePhoneIssue(symptoms);
-    return {
-      success: res.success,
-      problem: res.problem,
-      category: res.category,
-      parts_needed: res.parts_needed,
-      tools_recommended: res.tools_recommended,
-      recommended_actions: res.steps,
-      response: res.response,
-      source: res.source
-    };
-  }
-
+  const endpoint = apiBaseUrl ? `${apiBaseUrl.replace(/\/+$/, '')}/api/ai/diagnose` : getBackendApiUrl('/api/ai/diagnose');
   try {
-    const response = await fetch(`${apiBaseUrl}/api/ai/diagnose`, {
+    const response = await fetch(endpoint, {
       method: 'POST',
       headers: getHeaders(token),
       body: JSON.stringify({ symptoms })

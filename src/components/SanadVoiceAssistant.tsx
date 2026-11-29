@@ -262,7 +262,7 @@ export const SanadVoiceAssistant: React.FC<SanadVoiceAssistantProps> = ({
           >
             <Trash2 className="w-4 h-4" />
           </button>
-          <span className="bg-emerald-500 w-2.5 h-2.5 rounded-full animate-pulse" />
+          <span className="bg-emerald-500 w-2.5 h-2.5 rounded-full" />
           {onClose && (
             <button
               onClick={() => {
@@ -326,7 +326,7 @@ export const SanadVoiceAssistant: React.FC<SanadVoiceAssistantProps> = ({
                 <span className="font-mono text-[10px]">{msg.timestamp}</span>
               </div>
 
-              <p className="text-xs leading-relaxed whitespace-pre-wrap">{msg.text}</p>
+              <p className="text-xs leading-relaxed whitespace-pre-wrap">{msg.text.replace(/\*\*/g, '')}</p>
 
               {msg.sender === 'bot' && !msg.isError && (
                 <button

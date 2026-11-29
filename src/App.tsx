@@ -390,6 +390,9 @@ export default function App() {
     const outflows = transactions
       .filter(t => t.type === 'expense' || t.type === 'refund')
       .reduce((s, t) => s + (t.amount || 0), 0);
+    const todayExpenses = transactions
+      .filter(t => t.type === 'expense' && (t.date || '').startsWith(todayPrefix))
+      .reduce((s, t) => s + (t.amount || 0), 0);
 
     const salesInvoices = invoices.filter(inv => inv.status !== 'refunded');
     const totalSales = salesInvoices.reduce((s, inv) => s + (inv.finalAmount || inv.totalAmount || 0), 0);
@@ -398,19 +401,41 @@ export default function App() {
       .reduce((s, inv) => s + (inv.finalAmount || inv.totalAmount || 0), 0);
 
     const totalDebts = activeCusts.reduce((s, c) => s + (c.totalDebt || 0), 0);
+    const totalInventoryCostValue = activeProds.reduce((s, p) => s + (p.costPrice || 0) * (p.stock || 0), 0);
+    const totalInventorySaleValue = activeProds.reduce((s, p) => s + (p.sellingPrice || 0) * (p.stock || 0), 0);
+
     const lowStockProducts = activeProds
       .filter(p => p.stock <= p.minStock)
-      .slice(0, 10)
+      .slice(0, 20)
       .map(p => ({ name: p.name, stock: p.stock, minStock: p.minStock }));
     const topDebtors = [...activeCusts]
       .filter(c => (c.totalDebt || 0) > 0)
       .sort((a, b) => (b.totalDebt || 0) - (a.totalDebt || 0))
-      .slice(0, 6)
+      .slice(0, 10)
       .map(c => ({ name: c.name, totalDebt: c.totalDebt || 0, phone: c.phone }));
     const activeMaintenanceOrders = maintenanceOrders
       .filter(o => o.status === 'received' || o.status === 'repairing')
-      .slice(0, 8)
-      .map(o => ({ orderNumber: o.orderNumber, deviceName: o.deviceName, customerName: o.customerName, status: o.status }));
+      .slice(0, 25)
+      .map(o => ({
+        orderNumber: o.orderNumber,
+        deviceName: o.deviceName,
+        customerName: o.customerName,
+        issueDescription: o.issueDescription,
+        cost: o.cost,
+        status: o.status
+      }));
+
+    // Build supplier summary from purchase invoices
+    const supplierMap = new Map<string, { name: string; totalPurchases: number; invoicesCount: number }>();
+    transactions
+      .filter(t => t.isPurchaseInvoice && t.supplierName)
+      .forEach(t => {
+        const sName = String(t.supplierName).trim();
+        const prev = supplierMap.get(sName) || { name: sName, totalPurchases: 0, invoicesCount: 0 };
+        prev.totalPurchases += t.amount || 0;
+        prev.invoicesCount += 1;
+        supplierMap.set(sName, prev);
+      });
 
     return {
       storeName: settings.storeName || license.customerName || 'نظام سند المحاسبي',
@@ -418,10 +443,38 @@ export default function App() {
       cashboxBalance: inflows - outflows,
       totalSales,
       todaySales,
+      todayExpenses,
       totalDebts,
+      totalInventoryCostValue,
+      totalInventorySaleValue,
       lowStockProducts,
       topDebtors,
       activeMaintenanceOrders,
+      products: activeProds.slice(0, 400).map(p => ({
+        name: p.name,
+        category: p.category,
+        stock: p.stock,
+        minStock: p.minStock,
+        sellingPrice: p.sellingPrice,
+        costPrice: p.costPrice,
+        barcode: p.barcode
+      })),
+      customers: activeCusts.slice(0, 200).map(c => ({
+        name: c.name,
+        phone: c.phone,
+        totalDebt: c.totalDebt || 0
+      })),
+      suppliers: Array.from(supplierMap.values()).slice(0, 80),
+      recentInvoices: [...salesInvoices]
+        .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
+        .slice(0, 25)
+        .map(inv => ({
+          invoiceNumber: inv.invoiceNumber,
+          customerName: inv.customerName,
+          finalAmount: inv.finalAmount || inv.totalAmount || 0,
+          type: inv.type,
+          date: inv.date
+        })),
       productsCount: activeProds.length,
       customersCount: activeCusts.length
     };
@@ -2030,6 +2083,7 @@ export default function App() {
           isOpen={showDeveloperModal}
           onClose={() => setShowDeveloperModal(false)}
           currentHwid={license.hwid || generateHWID()}
+          defaultShowLogin={isDevAdminRoute}
         />
       </>
     );
@@ -2446,7 +2500,7 @@ export default function App() {
                     className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-700 flex items-center gap-2 cursor-pointer"
                   >
                     <Info className="w-4 h-4 text-sky-600" />
-                    <span>بوابة المطور والترخيص</span>
+                    <span>بطاقة معلومات المطور والدعم الفني</span>
                   </button>
 
                   <div className="pt-1 border-t border-slate-100">
@@ -2882,6 +2936,7 @@ export default function App() {
         isOpen={showDeveloperModal}
         onClose={() => setShowDeveloperModal(false)}
         currentHwid={license.hwid || generateHWID()}
+        defaultShowLogin={isDevAdminRoute}
       />
 
       {/* ⛔ License Revoked / Account Suspended Alert Modal */}
