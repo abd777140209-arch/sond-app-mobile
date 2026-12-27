@@ -16,13 +16,13 @@ jobs:
       - name: Setup Node.js Environment
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Install Dependencies & Capacitor Android
         run: |
-          npm install -g @capacitor/cli
-          npm install
-          npm install @capacitor/android
+          npm install -g @capacitor/cli@8
+          npm install --no-audit --no-fund
+          npm install @capacitor/android@8 --no-audit --no-fund
 
       - name: Build Web Assets & Set www
         run: |
