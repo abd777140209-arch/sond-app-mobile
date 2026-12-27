@@ -660,26 +660,27 @@ async function processVoiceAssistantLocalFallback(
 }
 
 /**
- * 3. قراءة فاتورة المشتريات بالذكاء الاصطناعي من صورة (OCR & Table Extractor)
+ * 3. قراءة فاتورة المشتريات بالذكاء الاصطناعي من صورة أو ملف PDF (OCR & Table Extractor)
  */
 export async function parseInvoiceImageWithGemini(
   base64Data: string,
   mimeType: string = 'image/jpeg',
   existingCategories: string[] = ['أجهزة', 'إكسسوارات', 'قطع صيانة', 'برمجيات', 'أخرى']
 ): Promise<ParsedInvoiceResult> {
-  const cleanBase64 = base64Data.replace(/^data:image\/\w+;base64,/, '');
+  const isPdf = mimeType === 'application/pdf' || base64Data.startsWith('data:application/pdf');
+  const cleanBase64 = base64Data.replace(/^data:.*?;base64,/, '').replace(/\s/g, '');
 
   const parsed = await postJsonToBackend(
     '/api/ai/parse-invoice',
     {
       base64Data: cleanBase64,
-      mimeType,
+      mimeType: isPdf ? 'application/pdf' : mimeType || 'image/jpeg',
       existingCategories,
     },
-    30000
+    isPdf ? 75000 : 45000
   );
 
-  if (parsed) {
+  if (parsed && parsed.success) {
     const items: ParsedInvoiceItem[] = (parsed.items || [])
       .map((item: any) => {
         const cost = Number(item.costPrice) || 0;
@@ -707,7 +708,7 @@ export async function parseInvoiceImageWithGemini(
           Number(parsed.totalAmount) ||
           items.reduce((sum, it) => sum + it.costPrice * it.quantity, 0),
         items,
-        notes: parsed.notes || 'تم تحليل الفاتورة بنجاح عبر ذكاء Gemini Vision.',
+        notes: parsed.notes || (isPdf ? 'تم استخراج الأصناف من ملف PDF بنجاح.' : 'تم استخراج الأصناف من الصورة بنجاح.'),
         confidence: 'high',
       };
     }
@@ -730,7 +731,9 @@ export async function parseInvoiceImageWithGemini(
         total: 0,
       },
     ],
-    notes: 'تعذر قراءة الصورة سحابياً أو لا يوجد اتصال؛ تم تجهيز صف فارغ لتعبئة أصناف الفاتورة يدوياً بسهولة.',
+    notes: isPdf
+      ? 'تعذر استخراج الأصناف من ملف PDF حالياً أو أن الملف غير واضح/فارغ. يمكنك المحاولة بملف آخر أو تعبئة الصف يدوياً.'
+      : 'تعذر قراءة الصورة سحابياً أو لا يوجد اتصال؛ تم تجهيز صف فارغ لتعبئة أصناف الفاتورة يدوياً بسهولة.',
     confidence: 'simulated',
   };
 }

@@ -32,36 +32,57 @@ function getAIClient(): GoogleGenAI | null {
 
 let googleSearchQuotaBlockedUntil = 0;
 
+function buildModelConfig(model: string, baseConfig?: any) {
+  if (!baseConfig) return undefined;
+  const nextConfig = { ...baseConfig };
+  const isGemini4Core = /^gemini-4-(hydrogen|neon|argon|carbon)$/.test(model);
+  if (
+    isGemini4Core &&
+    nextConfig.thinkingConfig?.thinkingLevel === ThinkingLevel.MINIMAL
+  ) {
+    nextConfig.thinkingConfig = {
+      ...nextConfig.thinkingConfig,
+      thinkingLevel: ThinkingLevel.LOW,
+    };
+  }
+  return nextConfig;
+}
+
 async function runModelSequence(
   ai: GoogleGenAI,
   params: { contents: any; config?: any },
   preferredModels: string[],
-  maxAttemptsPerModel = 1
+  maxAttemptsPerModel = 1,
+  timeoutMs = 15000
 ) {
   let lastError: any;
   for (const model of preferredModels) {
+    const modelConfig = buildModelConfig(model, params.config);
     for (let attempt = 0; attempt < maxAttemptsPerModel; attempt++) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`TIMEOUT_${model}_${Math.round(timeoutMs / 1000)}S`)),
+            timeoutMs
+          );
+        });
         const res = await Promise.race([
           ai.models.generateContent({
             model,
             contents: params.contents,
-            config: params.config,
+            config: modelConfig,
           }),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error(`TIMEOUT_${model}_14S`)), 14000)
-          ),
+          timeoutPromise,
         ]);
         const txt = res?.text?.trim();
         if (!txt) {
-          console.warn(`[AI] Empty response from ${model}, finishReason:`, res?.candidates?.[0]?.finishReason);
           throw new Error(`EMPTY_RESPONSE_${model}`);
         }
         return res;
       } catch (err: any) {
         lastError = err;
         const msg = String(err?.message || err || '');
-        console.warn(`[AI] ${model} attempt ${attempt + 1} failed:`, msg.slice(0, 180));
         const isTimeout = msg.includes('TIMEOUT_');
         const isTransient =
           isTimeout ||
@@ -77,6 +98,8 @@ async function runModelSequence(
         if (attempt + 1 < maxAttemptsPerModel) {
           await new Promise((r) => setTimeout(r, 300));
         }
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     }
   }
@@ -86,7 +109,8 @@ async function runModelSequence(
 async function generateContentWithRetry(
   ai: GoogleGenAI,
   params: { contents: any; config?: any },
-  preferredModels: string[] = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+  preferredModels: string[] = ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-4-hydrogen'],
+  timeoutMs = 15000
 ) {
   const hasTools = Boolean(params.config?.tools);
   const canTryToolsNow = hasTools && Date.now() > googleSearchQuotaBlockedUntil;
@@ -94,7 +118,7 @@ async function generateContentWithRetry(
   if (canTryToolsNow) {
     try {
       // Single fast attempt with Google Search tool so free-tier quota limits don't stall responses
-      return await runModelSequence(ai, params, [preferredModels[0]], 1);
+      return await runModelSequence(ai, params, [preferredModels[0]], 1, timeoutMs);
     } catch (err: any) {
       const msg = String(err?.message || err || '');
       if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('403')) {
@@ -113,11 +137,12 @@ async function generateContentWithRetry(
         config: Object.keys(fallbackConfig).length > 0 ? fallbackConfig : undefined,
       },
       preferredModels,
-      2
+      1,
+      timeoutMs
     );
   }
 
-  return await runModelSequence(ai, params, preferredModels, 2);
+  return await runModelSequence(ai, params, preferredModels, 1, timeoutMs);
 }
 
 function extractGroundingSources(response: any): Array<{ title: string; uri: string }> {
@@ -504,91 +529,102 @@ ${webContextSummary}
     }
   });
 
-  // 3. Multimodal Invoice OCR Extractor
+  // 3. Multimodal Invoice OCR Extractor (Supports Images & Multi-page PDFs)
   app.post('/api/ai/parse-invoice', async (req, res) => {
     const { base64Data, mimeType, existingCategories } = req.body || {};
     if (!base64Data || typeof base64Data !== 'string') {
-      return res.status(400).json({ error: 'صورة الفاتورة مفقودة.' });
+      return res.status(400).json({ error: 'ملف الفاتورة مفقود.' });
     }
 
     const ai = getAIClient();
     if (!ai) {
       return res.status(503).json({
         error: 'GEMINI_API_KEY_NOT_CONFIGURED',
-        message: 'خدمة Gemini Vision غير مهيأة حالياً.',
+        message: 'خدمة تحليل الفواتير بالذكاء الاصطناعي غير مهيأة حالياً.',
       });
     }
 
     try {
-      const cleanBase64 = base64Data.replace(/^data:image\/\w+;base64,/, '');
+      const normalizedMime = String(mimeType || 'image/jpeg').trim().toLowerCase() || 'image/jpeg';
+      const isPdf = normalizedMime === 'application/pdf' || base64Data.startsWith('data:application/pdf');
+      const cleanBase64 = base64Data.replace(/^data:.*?;base64,/, '').replace(/\s/g, '');
       const categoriesList = Array.isArray(existingCategories) && existingCategories.length > 0
         ? existingCategories.join(', ')
         : 'أجهزة, إكسسوارات, قطع صيانة, برمجيات, أخرى';
 
       const prompt = `
-أنت خبير قراءة وتحليل فواتير المشتريات التجارية والورقية لمتاجر الإلكترونيات وصيانة الهواتف الذكية.
-استخرج جميع البيانات والأصناف من صورة الفاتورة بدقة عالية باللغة العربية.
+أنت خبير قراءة وتحليل فواتير المشتريات التجارية والورقية ومستندات PDF لمتاجر الإلكترونيات وصيانة الهواتف الذكية.
+استخرج جميع البيانات والأصناف من ${isPdf ? 'ملف الفاتورة PDF بالكامل (جميع الصفحات والجداول)' : 'صورة الفاتورة'} بدقة عالية باللغة العربية.
 التصنيفات المتاحة: ${categoriesList}.
-- استخرج سعر التكلفة للقطعة الواحدة (costPrice).
+- استخرج جميع الصفوف والأصناف دون اختصار.
+- استخرج اسم الصنف (name) والكمية (quantity) وسعر التكلفة للقطعة الواحدة (costPrice).
 - إن لم يكن سعر البيع مكتوباً، اقترح سعر بيع بهامش ربح 25% إلى 30% فوق التكلفة.
 - إن لم يوجد باركود اتركه نصاً فارغاً "".
+- إن كان هناك تاريخ فاتورة فحوله إلى صيغة YYYY-MM-DD إن أمكن.
       `.trim();
 
-      const response = await generateContentWithRetry(ai, {
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: mimeType || 'image/jpeg',
-                data: cleanBase64,
-              },
-            },
-            { text: prompt },
-          ],
-        },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              supplierName: { type: Type.STRING },
-              invoiceNumber: { type: Type.STRING },
-              invoiceDate: { type: Type.STRING },
-              totalAmount: { type: Type.NUMBER },
-              notes: { type: Type.STRING },
-              items: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    quantity: { type: Type.NUMBER },
-                    costPrice: { type: Type.NUMBER },
-                    sellingPrice: { type: Type.NUMBER },
-                    category: { type: Type.STRING },
-                    barcode: { type: Type.STRING },
-                    total: { type: Type.NUMBER },
-                  },
-                  required: ['name', 'quantity', 'costPrice'],
+      const response = await generateContentWithRetry(
+        ai,
+        {
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: isPdf ? 'application/pdf' : normalizedMime,
+                  data: cleanBase64,
                 },
               },
+              { text: prompt },
+            ],
+          },
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                supplierName: { type: Type.STRING },
+                invoiceNumber: { type: Type.STRING },
+                invoiceDate: { type: Type.STRING },
+                totalAmount: { type: Type.NUMBER },
+                notes: { type: Type.STRING },
+                items: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      name: { type: Type.STRING },
+                      quantity: { type: Type.NUMBER },
+                      costPrice: { type: Type.NUMBER },
+                      sellingPrice: { type: Type.NUMBER },
+                      category: { type: Type.STRING },
+                      barcode: { type: Type.STRING },
+                      total: { type: Type.NUMBER },
+                    },
+                    required: ['name', 'quantity', 'costPrice'],
+                  },
+                },
+              },
+              required: ['items'],
             },
-            required: ['items'],
           },
         },
-      });
+        ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-4-hydrogen'],
+        isPdf ? 22000 : 16000
+      );
 
       const parsed = JSON.parse((response.text || '{}').trim());
       return res.json({
         success: true,
         ...parsed,
+        fileType: isPdf ? 'pdf' : 'image',
         confidence: 'high',
       });
     } catch (err: any) {
       console.error('[API /api/ai/parse-invoice] Error:', err?.message || err);
       return res.status(500).json({
         error: 'AI_INVOICE_FAILED',
-        message: err?.message || 'تعذر قراءة بيانات الفاتورة من الصورة.',
+        message: err?.message || 'تعذر قراءة بيانات الفاتورة من الملف.',
       });
     }
   });

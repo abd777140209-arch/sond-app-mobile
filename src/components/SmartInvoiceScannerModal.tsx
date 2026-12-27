@@ -12,6 +12,7 @@ import {
   Plus, 
   Barcode, 
   FileSpreadsheet, 
+  FileText,
   RefreshCw,
   DollarSign,
   Building2,
@@ -57,7 +58,10 @@ export default function SmartInvoiceScannerModal({
   currency,
   onBulkAddProducts,
 }: SmartInvoiceScannerModalProps) {
-  const [selectedImage, setSelectedImage] = useState<string | null>(null);
+  const [selectedFileUrl, setSelectedFileUrl] = useState<string | null>(null);
+  const [selectedFileType, setSelectedFileType] = useState<'image' | 'pdf' | null>(null);
+  const [selectedFileName, setSelectedFileName] = useState('');
+  const [selectedFileSize, setSelectedFileSize] = useState(0);
   const [isProcessing, setIsProcessing] = useState(false);
   const [parsedData, setParsedData] = useState<ParsedInvoiceResult | null>(null);
   const [editableItems, setEditableItems] = useState<ParsedInvoiceItem[]>([]);
@@ -71,23 +75,66 @@ export default function SmartInvoiceScannerModal({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!isOpen) return null;
 
-  const handleImageSelected = (file: File) => {
+  const formatFileSize = (bytes: number) => {
+    if (!bytes) return '';
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const resetFileSelection = () => {
+    setSelectedFileUrl(null);
+    setSelectedFileType(null);
+    setSelectedFileName('');
+    setSelectedFileSize(0);
+    setParsedData(null);
+    setEditableItems([]);
     setErrorMsg('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (cameraInputRef.current) cameraInputRef.current.value = '';
+    if (pdfInputRef.current) pdfInputRef.current.value = '';
+  };
+
+  const handleFileSelected = (file: File, forcedKind?: 'image' | 'pdf') => {
+    setErrorMsg('');
+    const maxBytes = 15 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      setErrorMsg('حجم الملف كبير جداً (الحد الأقصى 15 ميجابايت). يرجى ضغط الملف أو اختيار نسخة أصغر.');
+      soundManager.playWarningBeep();
+      return;
+    }
+
+    const isPdf =
+      forcedKind === 'pdf' ||
+      file.type === 'application/pdf' ||
+      file.name.toLowerCase().endsWith('.pdf');
+    const resolvedMime = isPdf ? 'application/pdf' : file.type || 'image/jpeg';
+
+    setSelectedFileType(isPdf ? 'pdf' : 'image');
+    setSelectedFileName(file.name || (isPdf ? 'invoice.pdf' : 'invoice.jpg'));
+    setSelectedFileSize(file.size || 0);
+
     const reader = new FileReader();
     reader.onload = async (e) => {
       const base64 = e.target?.result as string;
-      setSelectedImage(base64);
-      processInvoiceImage(base64, file.type || 'image/jpeg');
+      setSelectedFileUrl(base64);
+      processInvoiceFile(base64, resolvedMime, isPdf);
+    };
+    reader.onerror = () => {
+      setErrorMsg('تعذر قراءة الملف المختار من الجهاز.');
+      soundManager.playWarningBeep();
     };
     reader.readAsDataURL(file);
   };
 
-  const processInvoiceImage = async (base64: string, mimeType: string) => {
+  const processInvoiceFile = async (base64: string, mimeType: string, isPdf: boolean) => {
     setIsProcessing(true);
     setErrorMsg('');
+    setParsedData(null);
+    setEditableItems([]);
     soundManager.playScanBeep();
 
     try {
@@ -118,10 +165,19 @@ export default function SmartInvoiceScannerModal({
       });
 
       setEditableItems(preparedItems);
-      soundManager.playSuccessChime();
+      if (result.success) {
+        soundManager.playSuccessChime();
+      } else {
+        setErrorMsg(result.notes || (isPdf ? 'تعذر استخراج الأصناف من ملف PDF تلقائياً.' : 'تعذر تحليل صورة الفاتورة تلقائياً.'));
+        soundManager.playWarningBeep();
+      }
     } catch (err: any) {
       console.error('Invoice parsing error:', err);
-      setErrorMsg('تعذر تحليل صورة الفاتورة، يرجى المحاولة مرة أخرى أو إدخال الأصناف يدوياً.');
+      setErrorMsg(
+        isPdf
+          ? 'تعذر تحليل ملف PDF، يرجى المحاولة بملف آخر أو إدخال الأصناف يدوياً.'
+          : 'تعذر تحليل صورة الفاتورة، يرجى المحاولة مرة أخرى أو إدخال الأصناف يدوياً.'
+      );
       soundManager.playWarningBeep();
     } finally {
       setIsProcessing(false);
@@ -232,26 +288,29 @@ export default function SmartInvoiceScannerModal({
         className="w-full max-w-5xl max-h-[94vh] bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col"
       >
         {/* Header */}
-        <div className="p-4 bg-slate-900 text-white flex justify-between items-center shrink-0 border-b border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-lg">
-              <Sparkles className="w-5 h-5 animate-pulse" />
+        <div className="p-4 bg-slate-900 text-white flex justify-between items-center gap-3 shrink-0 border-b border-slate-800">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-lg shrink-0">
+              <Sparkles className="w-5 h-5" />
             </div>
-            <div>
-              <h2 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
-                <span>مسح وإدخال الفاتورة بالذكاء الاصطناعي (Smart OCR)</span>
-                <span className="text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full">
-                  Gemini 3.7 Vision
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm sm:text-base font-bold text-white leading-snug">
+                  استخراج الأصناف الذكي من الفاتورة
+                </h2>
+                <span className="text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-md whitespace-nowrap">
+                  صور و PDF
                 </span>
-              </h2>
-              <p className="text-[11px] text-slate-400">
-                صوّر فاتورة المشتريات الورقية وسيقوم الذكاء الاصطناعي باستخراج كافة الأصناف والأسعار في ثوانٍ
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                صوّر فاتورة المشتريات أو ارفع صورة / ملف PDF لاستخراج كافة الأصناف والأسعار تلقائياً
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+            className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -267,21 +326,21 @@ export default function SmartInvoiceScannerModal({
           )}
 
           {/* Upload / Capture Section */}
-          {!selectedImage ? (
+          {!selectedFileUrl ? (
             <div className="border-2 border-dashed border-slate-300 rounded-2xl p-6 sm:p-10 text-center bg-slate-50/50 hover:bg-slate-50 transition space-y-4">
               <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto shadow-inner">
                 <Camera className="w-8 h-8" />
               </div>
               <div className="space-y-1 max-w-md mx-auto">
                 <h3 className="text-base font-bold text-slate-900">
-                  التقط صورة الفاتورة أو ارفع ملف من جهازك
+                  التقط صورة الفاتورة أو ارفع ملف صورة أو PDF
                 </h3>
                 <p className="text-xs text-slate-500">
-                  يدعم فواتير المشتريات الورقية، سندات القبض، وفواتير الموزعين المطبوعة واليدوية
+                  يدعم فواتير المشتريات الورقية، ملفات PDF متعددة الصفحات، وفواتير الموزعين المطبوعة واليدوية
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3 pt-2">
                 <input
                   type="file"
                   ref={cameraInputRef}
@@ -290,7 +349,7 @@ export default function SmartInvoiceScannerModal({
                   className="hidden"
                   onChange={(e) => {
                     if (e.target.files && e.target.files[0]) {
-                      handleImageSelected(e.target.files[0]);
+                      handleFileSelected(e.target.files[0], 'image');
                     }
                   }}
                 />
@@ -300,7 +359,7 @@ export default function SmartInvoiceScannerModal({
                   className="px-5 py-3 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-600/20 transition flex items-center gap-2 cursor-pointer active:scale-95"
                 >
                   <Camera className="w-4 h-4" />
-                  <span>تصوير بكاميرا الهاتف 📸</span>
+                  <span>تصوير بكاميرا الهاتف</span>
                 </button>
 
                 <input
@@ -310,7 +369,7 @@ export default function SmartInvoiceScannerModal({
                   className="hidden"
                   onChange={(e) => {
                     if (e.target.files && e.target.files[0]) {
-                      handleImageSelected(e.target.files[0]);
+                      handleFileSelected(e.target.files[0], 'image');
                     }
                   }}
                 />
@@ -320,48 +379,100 @@ export default function SmartInvoiceScannerModal({
                   className="px-5 py-3 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white transition flex items-center gap-2 cursor-pointer active:scale-95"
                 >
                   <Upload className="w-4 h-4" />
-                  <span>اختيار صورة من المعرض 🖼️</span>
+                  <span>اختيار صورة من المعرض</span>
+                </button>
+
+                <input
+                  type="file"
+                  ref={pdfInputRef}
+                  accept="application/pdf,.pdf"
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files[0]) {
+                      handleFileSelected(e.target.files[0], 'pdf');
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => pdfInputRef.current?.click()}
+                  className="px-5 py-3 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-lg shadow-rose-600/20 transition flex items-center gap-2 cursor-pointer active:scale-95"
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>استخراج من ملف PDF</span>
                 </button>
               </div>
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Top Controls when image selected */}
+              {/* Top Controls when file selected */}
               <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-100 rounded-xl border border-slate-200 text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="font-bold text-slate-700">الصورة المحملة:</span>
-                  <span className="text-emerald-700 font-bold bg-emerald-100 px-2.5 py-0.5 rounded-full flex items-center gap-1">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>تم الاستخراج بنجاح</span>
-                  </span>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {selectedFileType === 'pdf' ? (
+                    <div className="w-10 h-10 rounded-lg bg-rose-100 text-rose-600 border border-rose-200 flex items-center justify-center shrink-0">
+                      <FileText className="w-5 h-5" />
+                    </div>
+                  ) : (
+                    <img
+                      src={selectedFileUrl}
+                      alt={selectedFileName}
+                      className="w-10 h-10 rounded-lg object-cover border border-slate-300 shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-800 truncate max-w-[180px] sm:max-w-[280px]">
+                      {selectedFileName || (selectedFileType === 'pdf' ? 'ملف فاتورة PDF' : 'صورة الفاتورة')}
+                    </div>
+                    <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                      <span className="text-[10px] font-bold text-slate-500 font-mono">
+                        {selectedFileType === 'pdf' ? 'PDF' : 'IMAGE'}{selectedFileSize > 0 ? ` · ${formatFileSize(selectedFileSize)}` : ''}
+                      </span>
+                      {isProcessing ? (
+                        <span className="text-blue-700 font-bold bg-blue-100 px-2 py-0.5 rounded-md text-[10px] flex items-center gap-1">
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                          <span>جاري التحليل...</span>
+                        </span>
+                      ) : parsedData?.success ? (
+                        <span className="text-emerald-700 font-bold bg-emerald-100 px-2 py-0.5 rounded-md text-[10px] flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>تم الاستخراج بنجاح</span>
+                        </span>
+                      ) : parsedData ? (
+                        <span className="text-amber-700 font-bold bg-amber-100 px-2 py-0.5 rounded-md text-[10px] flex items-center gap-1">
+                          <AlertCircle className="w-3 h-3" />
+                          <span>جاهز للتعديل اليدوي</span>
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      setSelectedImage(null);
-                      setParsedData(null);
-                      setEditableItems([]);
-                    }}
+                    onClick={resetFileSelection}
                     className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-bold hover:bg-slate-50 transition cursor-pointer flex items-center gap-1.5"
                   >
                     <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
-                    <span>تصوير فاتورة أخرى</span>
+                    <span>رفع فاتورة أخرى</span>
                   </button>
                 </div>
               </div>
 
               {/* Processing Loader */}
               {isProcessing && (
-                <div className="p-8 text-center bg-slate-900 text-white rounded-2xl space-y-4 shadow-xl border border-slate-800 animate-pulse">
+                <div className="p-8 text-center bg-slate-900 text-white rounded-2xl space-y-4 shadow-xl border border-slate-800">
                   <div className="w-14 h-14 rounded-2xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto">
                     <Sparkles className="w-7 h-7 animate-spin" />
                   </div>
                   <div className="space-y-1">
-                    <h4 className="text-base font-bold text-white">جاري تحليل بنود الفاتورة بالذكاء الاصطناعي...</h4>
+                    <h4 className="text-base font-bold text-white">
+                      {selectedFileType === 'pdf'
+                        ? 'جاري قراءة صفحات PDF واستخراج الأصناف بالذكاء الاصطناعي...'
+                        : 'جاري تحليل بنود الفاتورة بالذكاء الاصطناعي...'}
+                    </h4>
                     <p className="text-xs text-slate-400">
-                      محرك Google Gemini 3.7 يستخرج أسماء السلع، الكميات، أسعار التكلفة والتصنيف تلقائياً
+                      يتم استخراج أسماء السلع والكميات وأسعار التكلفة والتصنيف تلقائياً
                     </p>
                   </div>
                 </div>

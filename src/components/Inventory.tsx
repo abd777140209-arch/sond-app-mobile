@@ -34,7 +34,8 @@ import {
   UploadCloud,
   Bell,
   Sliders,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Copy
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { Product } from '../types';
@@ -51,6 +52,8 @@ import SmartInvoiceScannerModal from './SmartInvoiceScannerModal';
 import CsvRestoreProductsModal from './CsvRestoreProductsModal';
 import BulkMinStockModal from './BulkMinStockModal';
 import InventoryPdfExportModal from './InventoryPdfExportModal';
+import DuplicateProductsModal from './DuplicateProductsModal';
+import { detectDuplicateProducts } from '../utils/duplicateDetection';
 
 interface InventoryProps {
   products: Product[];
@@ -103,9 +106,11 @@ export default function Inventory({
   const [showCsvRestoreModal, setShowCsvRestoreModal] = useState(false);
   const [showBulkMinStockModal, setShowBulkMinStockModal] = useState(false);
   const [showPdfExportModal, setShowPdfExportModal] = useState(false);
+  const [showDuplicatesModal, setShowDuplicatesModal] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterLowStock, setFilterLowStock] = useState(false);
+  const [filterDuplicates, setFilterDuplicates] = useState(false);
 
   // New product form states
   const [name, setName] = useState('');
@@ -314,18 +319,63 @@ export default function Inventory({
   // Active products filter (Soft Delete supported)
   const activeProductsList = products.filter(p => p.isDeleted !== true);
 
-  // Filtered inventory list
-  const filteredProducts = activeProductsList.filter(p => {
-    const matchesSearch = 
-      p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.barcode.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (p.category && p.category.toLowerCase().includes(searchQuery.toLowerCase()));
+  // Smart duplicate & near-duplicate detection (Unicode/Arabic/digits/copy tags/barcode/similarity)
+  const duplicateResult = React.useMemo(
+    () => detectDuplicateProducts(activeProductsList),
+    [activeProductsList]
+  );
+  const {
+    groups: duplicateGroups,
+    duplicateProductIds,
+    exactGroupsCount,
+    similarGroupsCount,
+    exactItemsCount,
+    similarItemsCount,
+    productToGroupId,
+    productToReason,
+  } = duplicateResult;
 
-    const matchesLowStock = filterLowStock ? p.stock <= p.minStock : true;
-    const matchesCategory = selectedCategoryFilter === 'الكل' || p.category === selectedCategoryFilter;
+  const handleMergeDuplicateGroup = (keepProduct: Product, removeProducts: Product[]) => {
+    const combinedStock = keepProduct.stock + removeProducts.reduce((sum, p) => sum + (p.stock || 0), 0);
+    const fallbackImage = keepProduct.imageUrl || removeProducts.find(p => p.imageUrl)?.imageUrl;
+    onUpdateProduct({
+      ...keepProduct,
+      stock: combinedStock,
+      imageUrl: fallbackImage,
+    });
+    removeProducts.forEach(p => {
+      onDeleteProduct(p.id);
+    });
+    soundManager.playSuccessChime();
+    showToast(`تم دمج ${removeProducts.length + 1} أصناف في "${keepProduct.name}" بإجمالي كمية ${combinedStock}`, 'success');
+  };
 
-    return matchesSearch && matchesLowStock && matchesCategory;
-  });
+  // Filtered inventory list (sorted by duplicate group when filterDuplicates is active)
+  const filteredProducts = React.useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    const list = activeProductsList.filter(p => {
+      const matchesSearch = !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.barcode.toLowerCase().includes(q) ||
+        (p.category && p.category.toLowerCase().includes(q));
+
+      const matchesLowStock = filterLowStock ? p.stock <= p.minStock : true;
+      const matchesDuplicates = filterDuplicates ? duplicateProductIds.has(p.id) : true;
+      const matchesCategory = selectedCategoryFilter === 'الكل' || p.category === selectedCategoryFilter;
+
+      return matchesSearch && matchesLowStock && matchesDuplicates && matchesCategory;
+    });
+
+    if (filterDuplicates) {
+      return [...list].sort((a, b) => {
+        const ga = productToGroupId.get(a.id) || '';
+        const gb = productToGroupId.get(b.id) || '';
+        if (ga !== gb) return ga.localeCompare(gb);
+        return a.name.localeCompare(b.name, 'ar');
+      });
+    }
+    return list;
+  }, [activeProductsList, searchQuery, filterLowStock, filterDuplicates, selectedCategoryFilter, duplicateProductIds, productToGroupId]);
 
   // Format currency helper respecting Privacy Mode
   const fmt = (num: number) => {
@@ -746,22 +796,65 @@ export default function Inventory({
             </button>
           </div>
 
-          {/* Filter Low Stock Button */}
-          <button
-            onClick={() => setFilterLowStock(!filterLowStock)}
-            className={`px-2 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 shrink-0 cursor-pointer ${
-              filterLowStock 
-                ? 'bg-rose-600 text-white shadow-xs' 
-                : 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
-            }`}
-            title="تصفية السلع المنتهية أو المنخفضة عن حد الأمان"
-          >
-            <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-            <span className="hidden sm:inline">النواقص</span>
-            <span className="text-[10px] bg-rose-200 text-rose-900 px-1.5 py-0.5 rounded-full font-black">
-              {lowStockItemsCount}
-            </span>
-          </button>
+          {/* Filter Buttons: Duplicates + Low Stock */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              id="btn_filter_duplicates"
+              type="button"
+              onClick={() => {
+                soundManager.playScanBeep();
+                setFilterDuplicates(prev => {
+                  const next = !prev;
+                  if (next) {
+                    setSelectedCategoryFilter('الكل');
+                    setSearchQuery('');
+                    setFilterLowStock(false);
+                  }
+                  return next;
+                });
+              }}
+              className={`px-2 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 shrink-0 cursor-pointer ${
+                filterDuplicates
+                  ? 'bg-amber-500 text-slate-950 shadow-xs'
+                  : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+              }`}
+              title="عرض جميع الأصناف المكررة والمتشابهة بالاسم أو الباركود"
+            >
+              <Copy className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">المكررة</span>
+              <span
+                className={`text-[10px] px-1.5 py-0.5 rounded-full font-black font-mono ${
+                  filterDuplicates
+                    ? 'bg-slate-950/15 text-slate-950'
+                    : 'bg-amber-200 text-amber-900'
+                }`}
+              >
+                {duplicateProductIds.size}
+              </span>
+            </button>
+
+            <button
+              onClick={() => setFilterLowStock(!filterLowStock)}
+              className={`px-2 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 shrink-0 cursor-pointer ${
+                filterLowStock 
+                  ? 'bg-rose-600 text-white shadow-xs' 
+                  : 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
+              }`}
+              title="تصفية السلع المنتهية أو المنخفضة عن حد الأمان"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">النواقص</span>
+              <span
+                className={`text-[10px] px-1.5 py-0.5 rounded-full font-black font-mono ${
+                  filterLowStock
+                    ? 'bg-white/25 text-white'
+                    : 'bg-rose-200 text-rose-900'
+                }`}
+              >
+                {lowStockItemsCount}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* ROW 4: CLEAN COMPACT TOOLS & EXPORT BAR */}
@@ -934,6 +1027,40 @@ export default function Inventory({
             </div>
           </div>
 
+          {filterDuplicates && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-amber-900 font-bold">
+                <Copy className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  {duplicateProductIds.size > 0
+                    ? `الأصناف المكررة والمتشابهة: ${duplicateProductIds.size} صنف ضمن ${duplicateGroups.length} مجموعات (${exactGroupsCount} تطابق تام / ${exactItemsCount} صنف${similarGroupsCount > 0 ? ` · ${similarGroupsCount} تشابه / ${similarItemsCount} صنف` : ''})`
+                    : 'لا توجد أي أصناف مكررة أو متشابهة في المخزن حالياً.'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {duplicateGroups.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundManager.playScanBeep();
+                      setShowDuplicatesModal(true);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer transition"
+                  >
+                    مراجعة ودمج المكررة
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setFilterDuplicates(false)}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-bold hover:bg-amber-100 cursor-pointer transition"
+                >
+                  عرض جميع الأصناف
+                </button>
+              </div>
+            </div>
+          )}
+
         {/* MOBILE CARDS VIEW (block md:hidden) */}
         <div className="block md:hidden space-y-3 max-h-[550px] overflow-y-auto pr-1">
           {filteredProducts.length === 0 ? (
@@ -960,7 +1087,20 @@ export default function Inventory({
                         </div>
                       )}
                       <div className="min-w-0">
-                        <div className="font-bold text-slate-900 text-sm truncate">{p.name}</div>
+                        <div className="font-bold text-slate-900 text-sm truncate flex items-center gap-1.5">
+                          <span className="truncate">{p.name}</span>
+                          {filterDuplicates && productToReason.has(p.id) && (
+                            <span
+                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md shrink-0 ${
+                                productToReason.get(p.id) === 'similar'
+                                  ? 'bg-indigo-100 text-indigo-800 border border-indigo-200'
+                                  : 'bg-amber-100 text-amber-900 border border-amber-200'
+                              }`}
+                            >
+                              {productToReason.get(p.id) === 'similar' ? 'مشابه' : 'مكرر'}
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-slate-500 font-mono flex items-center gap-1.5 mt-0.5">
                           <Barcode className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                           <span>{p.barcode}</span>
@@ -1092,7 +1232,26 @@ export default function Inventory({
                               </div>
                             )}
                             <div className="min-w-0">
-                              <div className="font-bold text-slate-900">{p.name}</div>
+                              <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                                <span>{p.name}</span>
+                                {filterDuplicates && productToReason.has(p.id) && (
+                                  <span
+                                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md shrink-0 ${
+                                      productToReason.get(p.id) === 'similar'
+                                        ? 'bg-indigo-100 text-indigo-800 border border-indigo-200'
+                                        : 'bg-amber-100 text-amber-900 border border-amber-200'
+                                    }`}
+                                  >
+                                    {productToReason.get(p.id) === 'similar'
+                                      ? 'مشابه'
+                                      : productToReason.get(p.id) === 'barcode'
+                                        ? 'باركود مكرر'
+                                        : productToReason.get(p.id) === 'both'
+                                          ? 'اسم وباركود'
+                                          : 'مكرر'}
+                                  </span>
+                                )}
+                              </div>
                               <div className="text-[10px] text-slate-400 font-mono flex items-center gap-2 mt-0.5">
                                 <span className="flex items-center gap-1"><Barcode className="w-3 h-3 text-slate-400" /> {p.barcode}</span>
                                 <span className="text-slate-300">•</span>
@@ -1258,8 +1417,8 @@ export default function Inventory({
                   }}
                   className="p-2 rounded-xl bg-emerald-50 text-emerald-800 shadow-xs hover:bg-emerald-100 border border-emerald-200 flex items-center justify-center gap-1.5 transition cursor-pointer"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-600 animate-pulse" />
-                  <span>تصوير فاتورة (OCR) 📸</span>
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>فاتورة OCR (صورة / PDF)</span>
                 </button>
               </div>
 
@@ -1739,6 +1898,21 @@ export default function Inventory({
         currency={currency}
         storeName={storeName}
         isPrivacyMode={isPrivacyMode}
+      />
+
+      {/* DUPLICATE PRODUCTS REVIEW & MERGE MODAL */}
+      <DuplicateProductsModal
+        isOpen={showDuplicatesModal}
+        onClose={() => setShowDuplicatesModal(false)}
+        groups={duplicateGroups}
+        currency={currency}
+        isPrivacyMode={isPrivacyMode}
+        onEditProduct={(prod) => {
+          setShowDuplicatesModal(false);
+          setEditingProduct(prod);
+        }}
+        onDeleteProduct={onDeleteProduct}
+        onMergeGroup={handleMergeDuplicateGroup}
       />
 
     </div>
