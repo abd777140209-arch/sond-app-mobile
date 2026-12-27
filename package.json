@@ -1,7 +1,7 @@
 {
   "name": "sanad-accounting",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Sanad Accounting",
   "description": "Sanad Accounting Desktop POS & Inventory System",
   "type": "module",

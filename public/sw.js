@@ -1,5 +1,5 @@
 // Service Worker for نظام سُند الذكي (Sanad Smart Accounting PWA)
-const CACHE_NAME = 'sanad-pwa-v1.0.0';
+const CACHE_NAME = 'sanad-pwa-v1.0.1';
 
 const PRECACHE_ASSETS = [
   '/',
