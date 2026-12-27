@@ -93,6 +93,9 @@ import {
   saveStoreSettings, 
   syncStoreCollection, 
   syncStoreSettings,
+  syncRestoreCollectionBatch,
+  sanitizeForFirestore,
+  sanitizeFirestoreDocId,
   wipeStoreCloudAndLocalData
 } from './utils/firebaseSync';
 import { listenToLicenseOnCloud, checkLicenseOnCloud, CloudLicense } from './utils/firebase';
@@ -1135,66 +1138,85 @@ export default function App() {
     }
   ) => {
     const timestamp = Date.now();
-    const newItems: Product[] = [];
-    const updatedProducts = [...products];
     const recordedPurchaseItems: import('./types').PurchaseInvoiceItem[] = [];
+    const changedProducts: Product[] = [];
 
-    productsToAdd.forEach((pData, idx) => {
-      // Check if product with same barcode exists
-      const existingIndex = updatedProducts.findIndex(
-        p => p.isDeleted !== true && p.barcode.trim() === pData.barcode.trim()
-      );
+    setProducts(prev => {
+      const updatedProducts = [...prev];
 
-      if (existingIndex >= 0) {
-        // Increment stock and update cost/sell price
-        const existing = updatedProducts[existingIndex];
-        const updated: Product = {
-          ...existing,
-          name: pData.name || existing.name,
-          stock: (existing.stock || 0) + (pData.stock || 0),
-          costPrice: pData.costPrice > 0 ? pData.costPrice : existing.costPrice,
-          sellingPrice: pData.sellingPrice > 0 ? pData.sellingPrice : existing.sellingPrice,
-          category: pData.category || existing.category,
-          imageUrl: pData.imageUrl || existing.imageUrl,
-          description: pData.description || existing.description
-        };
-        updatedProducts[existingIndex] = updated;
-        recordedPurchaseItems.push({
-          productId: updated.id,
-          name: updated.name,
-          barcode: updated.barcode,
-          quantity: Number(pData.stock) || 1,
-          costPrice: Number(pData.costPrice) || updated.costPrice || 0,
-          sellingPrice: Number(pData.sellingPrice) || updated.sellingPrice || 0,
-          category: updated.category || 'إكسسوارات',
-          minStock: updated.minStock || 2,
-          total: (Number(pData.costPrice) || updated.costPrice || 0) * (Number(pData.stock) || 1)
+      productsToAdd.forEach((pData, idx) => {
+        const cleanIncoming = sanitizeForFirestore({
+          ...pData,
+          barcode: String(pData.barcode || '').trim(),
+          name: String(pData.name || '').trim(),
+          category: pData.category || 'إكسسوارات',
         });
-        if (license.licenseKey) saveStoreDocument(license.licenseKey, 'products', updated.id, updated);
-      } else {
-        // Create new product
-        const newProd: Product = {
-          id: `p-${timestamp}-${idx}`,
-          ...pData
-        };
-        newItems.push(newProd);
-        updatedProducts.push(newProd);
-        recordedPurchaseItems.push({
-          productId: newProd.id,
-          name: newProd.name,
-          barcode: newProd.barcode,
-          quantity: Number(newProd.stock) || 1,
-          costPrice: Number(newProd.costPrice) || 0,
-          sellingPrice: Number(newProd.sellingPrice) || 0,
-          category: newProd.category || 'إكسسوارات',
-          minStock: newProd.minStock || 2,
-          total: (Number(newProd.costPrice) || 0) * (Number(newProd.stock) || 1)
-        });
-        if (license.licenseKey) saveStoreDocument(license.licenseKey, 'products', newProd.id, newProd);
-      }
+
+        // Check if product with same barcode exists
+        const existingIndex = updatedProducts.findIndex(
+          p => p.isDeleted !== true && p.barcode.trim() === cleanIncoming.barcode
+        );
+
+        if (existingIndex >= 0) {
+          const existing = updatedProducts[existingIndex];
+          const updated: Product = sanitizeForFirestore({
+            ...existing,
+            name: cleanIncoming.name || existing.name,
+            stock: (existing.stock || 0) + (cleanIncoming.stock || 0),
+            costPrice: cleanIncoming.costPrice > 0 ? cleanIncoming.costPrice : existing.costPrice,
+            sellingPrice: cleanIncoming.sellingPrice > 0 ? cleanIncoming.sellingPrice : existing.sellingPrice,
+            category: cleanIncoming.category || existing.category,
+            ...(cleanIncoming.imageUrl ? { imageUrl: cleanIncoming.imageUrl } : existing.imageUrl ? { imageUrl: existing.imageUrl } : {}),
+            ...(cleanIncoming.description ? { description: cleanIncoming.description } : existing.description ? { description: existing.description } : {}),
+          });
+          updatedProducts[existingIndex] = updated;
+          changedProducts.push(updated);
+          recordedPurchaseItems.push({
+            productId: updated.id,
+            name: updated.name,
+            barcode: updated.barcode,
+            quantity: Number(cleanIncoming.stock) || 1,
+            costPrice: Number(cleanIncoming.costPrice) || updated.costPrice || 0,
+            sellingPrice: Number(cleanIncoming.sellingPrice) || updated.sellingPrice || 0,
+            category: updated.category || 'إكسسوارات',
+            minStock: updated.minStock || 2,
+            total: (Number(cleanIncoming.costPrice) || updated.costPrice || 0) * (Number(cleanIncoming.stock) || 1)
+          });
+        } else {
+          const newId = sanitizeFirestoreDocId(`p-${timestamp}-${idx}`, 'p', idx);
+          const newProd: Product = sanitizeForFirestore({
+            ...cleanIncoming,
+            id: newId,
+          });
+          updatedProducts.push(newProd);
+          changedProducts.push(newProd);
+          recordedPurchaseItems.push({
+            productId: newProd.id,
+            name: newProd.name,
+            barcode: newProd.barcode,
+            quantity: Number(newProd.stock) || 1,
+            costPrice: Number(newProd.costPrice) || 0,
+            sellingPrice: Number(newProd.sellingPrice) || 0,
+            category: newProd.category || 'إكسسوارات',
+            minStock: newProd.minStock || 2,
+            total: (Number(newProd.costPrice) || 0) * (Number(newProd.stock) || 1)
+          });
+        }
+      });
+
+      return updatedProducts;
     });
 
-    setProducts(updatedProducts);
+    if (license.licenseKey && changedProducts.length > 0) {
+      syncRestoreCollectionBatch(license.licenseKey, 'products', changedProducts, false).then(res => {
+        if (!res.synced) {
+          showToast(
+            `تم حفظ الأصناف محلياً، لكن تمت مزامنة ${res.savedCount} من ${changedProducts.length} صنف فقط مع السحابة. تحقق من الإنترنت.`,
+            'warning'
+          );
+        }
+      });
+    }
 
     // Record purchase expense transaction if requested
     const computedTotal = purchaseMetadata?.totalAmount ?? recordedPurchaseItems.reduce((s, it) => s + it.total, 0);
@@ -1379,19 +1401,51 @@ export default function App() {
     if (license.licenseKey) saveStoreDocument(license.licenseKey, 'products', updatedProduct.id, updatedProduct);
   };
 
-  const handleRestoreProducts = (newProductList: Product[]) => {
-    setProducts(newProductList);
-    safeStorage.setItem('smart_accounting_products', JSON.stringify(newProductList));
-    if (license.licenseKey) {
-      newProductList.forEach(prod => {
-        saveStoreDocument(license.licenseKey, 'products', prod.id, prod);
+  const handleRestoreProducts = async (newProductList: Product[], replaceAll = false) => {
+    const seenIds = new Set<string>();
+    const sanitizedList: Product[] = newProductList.map((prod, idx) => {
+      let cleanId = sanitizeFirestoreDocId(prod.id, 'prod-restored', idx);
+      if (seenIds.has(cleanId)) {
+        cleanId = sanitizeFirestoreDocId(`${cleanId}-${idx}`, 'prod-restored', idx);
+      }
+      seenIds.add(cleanId);
+      return sanitizeForFirestore({
+        ...prod,
+        id: cleanId,
+        isDeleted: prod.isDeleted === true,
       });
+    });
+
+    setProducts(sanitizedList);
+    safeStorage.setItem('smart_accounting_products', JSON.stringify(sanitizedList));
+
+    let syncResult = { savedCount: 0, failedCount: 0, deletedCount: 0, synced: false };
+    if (license.licenseKey) {
+      syncResult = await syncRestoreCollectionBatch(
+        license.licenseKey,
+        'products',
+        sanitizedList,
+        replaceAll
+      );
+      if (!syncResult.synced) {
+        showToast(
+          `تم الحفظ محلياً، لكن تمت مزامنة ${syncResult.savedCount} من ${sanitizedList.length} صنف فقط مع السحابة. يرجى التحقق من الإنترنت وإعادة المحاولة.`,
+          'warning'
+        );
+      }
     }
+
     addAuditLog(
       'inventory_csv_restore',
-      `استعادة / استيراد أصناف المخزن من ملف (${newProductList.length} صنف)`,
-      `تم استعادة وتحديث قاعدة بيانات المستودع بنجاح`
+      `استعادة / استيراد أصناف المخزن من ملف (${sanitizedList.length} صنف)`,
+      license.licenseKey
+        ? syncResult.synced
+          ? `تمت المزامنة السحابية الكاملة (${syncResult.savedCount} صنف)`
+          : `مزامنة جزئية (${syncResult.savedCount}/${sanitizedList.length})`
+        : `تم الحفظ محلياً`
     );
+
+    return syncResult;
   };
 
   const handleDeleteProduct = (productId: string) => {
@@ -1962,10 +2016,19 @@ export default function App() {
       hasRestoredAny = true;
     }
     if (Array.isArray(restored.products)) {
-      setProducts(restored.products);
-      safeStorage.setItem('smart_accounting_products', JSON.stringify(restored.products));
+      const cleanProducts: Product[] = restored.products
+        .filter((p: any) => p && typeof p === 'object')
+        .map((p: any, idx: number) =>
+          sanitizeForFirestore({
+            ...p,
+            id: sanitizeFirestoreDocId(p.id, 'prod-backup', idx),
+            isDeleted: p.isDeleted === true,
+          })
+        );
+      setProducts(cleanProducts);
+      safeStorage.setItem('smart_accounting_products', JSON.stringify(cleanProducts));
       if (license.licenseKey) {
-        restored.products.forEach((p: any) => p && p.id && saveStoreDocument(license.licenseKey, 'products', p.id, p));
+        syncRestoreCollectionBatch(license.licenseKey, 'products', cleanProducts, false);
       }
       hasRestoredAny = true;
     }

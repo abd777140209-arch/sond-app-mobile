@@ -9,60 +9,234 @@ import {
   collection, 
   setDoc, 
   deleteDoc,
-  getDocs
+  getDocs,
+  writeBatch
 } from 'firebase/firestore';
 import { getFirestoreDb, handleFirestoreError, OperationType, withTimeout } from './firebase';
 import { safeStorage } from './safeStorage';
 
+const MAX_FIRESTORE_IMAGE_CHARS = 850_000; // Keep below Firestore 1MB per-document limit
+const BATCH_CHUNK_SIZE = 40; // Safe batch size for both normal items and items with compressed images
+
+/** Normalize store license key so phone & computer always share the exact same Firestore path */
+export function normalizeStoreKey(licenseKey: string): string {
+  return String(licenseKey || '').trim().toUpperCase();
+}
+
+/** Ensure document ID matches firestore.rules: ^[a-zA-Z0-9_-]{1,128}$ */
+export function sanitizeFirestoreDocId(rawId: string, fallbackPrefix = 'item', index = 0): string {
+  const cleaned = String(rawId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 120);
+  if (cleaned) return cleaned;
+  return `${fallbackPrefix}-${Date.now()}-${index}`;
+}
+
+/**
+ * Recursively strips `undefined` values, replaces NaN/Infinity with 0,
+ * and drops oversized base64 imageUrl (>850KB) so Firestore setDoc/writeBatch never rejects a document.
+ */
+export function sanitizeForFirestore<T = any>(value: T): T {
+  if (value === null || value === undefined) {
+    return null as T;
+  }
+  if (typeof value === 'number') {
+    return (Number.isFinite(value) ? value : 0) as T;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => sanitizeForFirestore(item)) as T;
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value as Record<string, any>)) {
+      if (v === undefined) continue;
+      if (k === 'imageUrl' && typeof v === 'string' && v.length > MAX_FIRESTORE_IMAGE_CHARS) {
+        console.warn(`[firebaseSync] Dropping oversized imageUrl (${v.length} chars) so product still syncs.`);
+        continue;
+      }
+      if (k === 'proofImage' && typeof v === 'string' && v.length > MAX_FIRESTORE_IMAGE_CHARS) {
+        console.warn(`[firebaseSync] Dropping oversized proofImage (${v.length} chars) so record still syncs.`);
+        continue;
+      }
+      out[k] = sanitizeForFirestore(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+export interface BatchSyncResult {
+  savedCount: number;
+  failedCount: number;
+  deletedCount: number;
+  synced: boolean;
+}
+
 // Helper to save a single document in a subcollection under a store (Multi-tenant Cloud Sync)
-export async function saveStoreDocument(licenseKey: string, collectionName: string, docId: string, data: any): Promise<void> {
-  const cleanKey = String(licenseKey || '').trim();
+export async function saveStoreDocument(
+  licenseKey: string,
+  collectionName: string,
+  docId: string,
+  data: any
+): Promise<boolean> {
+  const cleanKey = normalizeStoreKey(licenseKey);
   const cleanCol = String(collectionName || '').trim();
-  const cleanDocId = String(docId || '').trim();
-  if (!cleanKey || !cleanCol || !cleanDocId) return;
+  const cleanDocId = sanitizeFirestoreDocId(docId, cleanCol);
+  if (!cleanKey || !cleanCol || !cleanDocId) return false;
 
   const db = getFirestoreDb();
-  if (!db) return;
+  if (!db) return false;
   const path = `stores/${cleanKey}/${cleanCol}/${cleanDocId}`;
   try {
+    const cleanData = sanitizeForFirestore({ ...data, id: cleanDocId });
     const docRef = doc(db, 'stores', cleanKey, cleanCol, cleanDocId);
-    await withTimeout(setDoc(docRef, data), 2500);
+    await withTimeout(setDoc(docRef, cleanData), 10000);
+    return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+    return false;
   }
 }
 
-// Helper to delete a single document in a subcollection under a store
-export async function deleteStoreDocument(licenseKey: string, collectionName: string, docId: string): Promise<void> {
-  const cleanKey = String(licenseKey || '').trim();
+/**
+ * Reliable chunked Firestore batch sync for restoring/importing collections (e.g., products backup).
+ * - Strips all `undefined` fields so setDoc/writeBatch never fails silently.
+ * - Writes in small batches (with per-doc fallback if a batch fails).
+ * - When `replaceAll` is true, removes stale cloud documents ONLY after all new writes succeed.
+ */
+export async function syncRestoreCollectionBatch<T extends { id: string }>(
+  licenseKey: string,
+  collectionName: string,
+  items: T[],
+  replaceAll = false
+): Promise<BatchSyncResult> {
+  const cleanKey = normalizeStoreKey(licenseKey);
   const cleanCol = String(collectionName || '').trim();
-  const cleanDocId = String(docId || '').trim();
-  if (!cleanKey || !cleanCol || !cleanDocId) return;
+  if (!cleanKey || !cleanCol) {
+    return { savedCount: 0, failedCount: items.length, deletedCount: 0, synced: false };
+  }
 
   const db = getFirestoreDb();
-  if (!db) return;
+  if (!db) {
+    return { savedCount: 0, failedCount: items.length, deletedCount: 0, synced: false };
+  }
+
+  const preparedItems = items.map((item, idx) => {
+    const docId = sanitizeFirestoreDocId(item.id, cleanCol, idx);
+    return {
+      docId,
+      data: sanitizeForFirestore({ ...item, id: docId }),
+    };
+  });
+
+  const keepIds = new Set(preparedItems.map((entry) => entry.docId));
+  let savedCount = 0;
+  let failedCount = 0;
+  let deletedCount = 0;
+
+  for (let i = 0; i < preparedItems.length; i += BATCH_CHUNK_SIZE) {
+    const chunk = preparedItems.slice(i, i + BATCH_CHUNK_SIZE);
+    try {
+      const batch = writeBatch(db);
+      for (const entry of chunk) {
+        const docRef = doc(db, 'stores', cleanKey, cleanCol, entry.docId);
+        batch.set(docRef, entry.data);
+      }
+      await withTimeout(batch.commit(), 15000);
+      savedCount += chunk.length;
+    } catch (batchErr) {
+      console.warn(`[firebaseSync] Batch commit failed for ${cleanCol} chunk ${i}, retrying individually:`, batchErr);
+      for (const entry of chunk) {
+        const ok = await saveStoreDocument(cleanKey, cleanCol, entry.docId, entry.data);
+        if (ok) savedCount++;
+        else failedCount++;
+      }
+    }
+  }
+
+  // Only purge old stale docs when doing a full replace AND new items uploaded cleanly
+  if (replaceAll && failedCount === 0 && preparedItems.length > 0) {
+    try {
+      const colRef = collection(db, 'stores', cleanKey, cleanCol);
+      const snap = await withTimeout(getDocs(colRef), 10000);
+      const staleIds: string[] = [];
+      snap.forEach((docSnap) => {
+        if (!keepIds.has(docSnap.id) && docSnap.id !== '__reset_sentinel__') {
+          staleIds.push(docSnap.id);
+        }
+      });
+
+      for (let i = 0; i < staleIds.length; i += BATCH_CHUNK_SIZE) {
+        const chunk = staleIds.slice(i, i + BATCH_CHUNK_SIZE);
+        try {
+          const delBatch = writeBatch(db);
+          for (const staleId of chunk) {
+            delBatch.delete(doc(db, 'stores', cleanKey, cleanCol, staleId));
+          }
+          await withTimeout(delBatch.commit(), 12000);
+          deletedCount += chunk.length;
+        } catch {
+          await Promise.allSettled(
+            chunk.map((staleId) =>
+              withTimeout(deleteDoc(doc(db, 'stores', cleanKey, cleanCol, staleId)), 6000)
+            )
+          );
+          deletedCount += chunk.length;
+        }
+      }
+    } catch (cleanErr) {
+      console.warn(`[firebaseSync] Could not clean stale docs in ${cleanCol}:`, cleanErr);
+    }
+  }
+
+  return {
+    savedCount,
+    failedCount,
+    deletedCount,
+    synced: failedCount === 0 && savedCount === preparedItems.length,
+  };
+}
+
+// Helper to delete a single document in a subcollection under a store
+export async function deleteStoreDocument(licenseKey: string, collectionName: string, docId: string): Promise<boolean> {
+  const cleanKey = normalizeStoreKey(licenseKey);
+  const cleanCol = String(collectionName || '').trim();
+  const cleanDocId = sanitizeFirestoreDocId(docId, cleanCol);
+  if (!cleanKey || !cleanCol || !cleanDocId) return false;
+
+  const db = getFirestoreDb();
+  if (!db) return false;
   const path = `stores/${cleanKey}/${cleanCol}/${cleanDocId}`;
   try {
     const docRef = doc(db, 'stores', cleanKey, cleanCol, cleanDocId);
-    await withTimeout(deleteDoc(docRef), 2500);
+    await withTimeout(deleteDoc(docRef), 10000);
+    return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+    return false;
   }
 }
 
 // Helper to save store settings document
-export async function saveStoreSettings(licenseKey: string, settings: any): Promise<void> {
-  const cleanKey = String(licenseKey || '').trim();
-  if (!cleanKey || !settings) return;
+export async function saveStoreSettings(licenseKey: string, settings: any): Promise<boolean> {
+  const cleanKey = normalizeStoreKey(licenseKey);
+  if (!cleanKey || !settings) return false;
 
   const db = getFirestoreDb();
-  if (!db) return;
+  if (!db) return false;
   const path = `stores/${cleanKey}/config/settings`;
   try {
     const docRef = doc(db, 'stores', cleanKey, 'config', 'settings');
-    await withTimeout(setDoc(docRef, settings), 2500);
+    await withTimeout(setDoc(docRef, sanitizeForFirestore(settings)), 10000);
+    return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+    return false;
   }
 }
 
@@ -73,7 +247,7 @@ export function syncStoreCollection<T extends { id: string }>(
   onUpdate: (data: T[]) => void,
   _defaultSeed: T[]
 ): () => void {
-  const cleanKey = String(licenseKey || '').trim();
+  const cleanKey = normalizeStoreKey(licenseKey);
   const cleanCol = String(collectionName || '').trim();
   if (!cleanKey || !cleanCol) {
     return () => {};
@@ -95,6 +269,10 @@ export function syncStoreCollection<T extends { id: string }>(
     // Set up real-time onSnapshot listener
     const unsubscribe = onSnapshot(colRef, (snapshot) => {
       if (snapshot.empty) {
+        // Protect local data from being wiped by an empty offline cache snapshot on startup
+        if (snapshot.metadata.fromCache) {
+          return;
+        }
         onUpdate([]);
       } else {
         localStorage.setItem(seedFlagKey, 'true');
@@ -138,7 +316,7 @@ export function syncStoreSettings(
   defaultSettings: any,
   onCloudResetDetected?: (resetTimestamp: string) => void
 ): () => void {
-  const cleanKey = String(licenseKey || '').trim();
+  const cleanKey = normalizeStoreKey(licenseKey);
   if (!cleanKey) {
     return () => {};
   }
@@ -154,7 +332,7 @@ export function syncStoreSettings(
 
     const unsubscribe = onSnapshot(docRef, (docSnap) => {
       if (!docSnap.exists()) {
-        setDoc(docRef, defaultSettings).catch(() => {});
+        setDoc(docRef, sanitizeForFirestore(defaultSettings)).catch(() => {});
         onUpdate(defaultSettings);
       } else {
         const cloudSettings = docSnap.data();
@@ -215,8 +393,9 @@ export async function wipeStoreCloudAndLocalData(
   localStorage.setItem('sanad_cloud_reset_lock', 'true');
   localStorage.setItem('sanad_last_cloud_reset_at', resetTimestamp);
 
+  const normalizedKey = normalizeStoreKey(licenseKey);
   const storeIds = Array.from(
-    new Set([licenseKey, hwid].map(s => String(s || '').trim()).filter(Boolean))
+    new Set([normalizedKey, licenseKey, hwid].map(s => String(s || '').trim()).filter(Boolean))
   );
 
   for (const sid of storeIds) {
@@ -281,16 +460,16 @@ export async function wipeStoreCloudAndLocalData(
     }
 
     // Also save the reset timestamp into cloud store settings so other devices detect the reset
-    if (licenseKey && currentSettings) {
+    if (normalizedKey && currentSettings) {
       try {
-        const updatedSettings = {
+        const updatedSettings = sanitizeForFirestore({
           ...currentSettings,
           lastCloudResetAt: resetTimestamp
-        };
+        });
         safeStorage.setItem('smart_accounting_settings', JSON.stringify(updatedSettings));
         await withTimeout(
-          setDoc(doc(db, 'stores', licenseKey.trim(), 'config', 'settings'), updatedSettings),
-          2500
+          setDoc(doc(db, 'stores', normalizedKey, 'config', 'settings'), updatedSettings),
+          4000
         );
       } catch {
         // Ignore offline setting write error

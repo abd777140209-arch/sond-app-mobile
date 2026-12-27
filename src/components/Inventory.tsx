@@ -79,7 +79,7 @@ interface InventoryProps {
   ) => void;
   onUpdateProduct: (product: Product) => void;
   onDeleteProduct: (productId: string) => void;
-  onRestoreProducts?: (newProductList: Product[]) => void;
+  onRestoreProducts?: (newProductList: Product[], replaceAll?: boolean) => void | Promise<any>;
   currency: string;
   storeName?: string;
   storeLogoUrl?: string;
@@ -285,7 +285,7 @@ export default function Inventory({
       stock,
       minStock,
       category,
-      imageUrl: imageUrl || undefined
+      ...(imageUrl ? { imageUrl } : {})
     });
 
     // Reset Form

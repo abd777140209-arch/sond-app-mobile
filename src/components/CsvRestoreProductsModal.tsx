@@ -63,7 +63,7 @@ interface CsvRestoreProductsModalProps {
     }>
   ) => void;
   onUpdateProduct?: (product: Product) => void;
-  onRestoreProducts?: (newProductList: Product[]) => void;
+  onRestoreProducts?: (newProductList: Product[], replaceAll?: boolean) => void | Promise<any>;
 }
 
 type RestoreMode = 'merge_update' | 'add_new_only' | 'full_replace';
@@ -495,7 +495,7 @@ export default function CsvRestoreProductsModal({
   const totalStockPieces = parsedItems.filter(p => p.selected).reduce((sum, p) => sum + (p.stock || 0), 0);
 
   // Execute Restore / Import
-  const handleExecuteRestore = () => {
+  const handleExecuteRestore = async () => {
     const itemsToProcess = parsedItems.filter(p => p.selected);
 
     if (itemsToProcess.length === 0) {
@@ -507,44 +507,63 @@ export default function CsvRestoreProductsModal({
     setIsProcessing(true);
 
     try {
-      if (restoreMode === 'full_replace') {
-        const newProductList: Product[] = itemsToProcess.map((item, idx) => ({
-          id: `prod-restored-${Date.now()}-${idx}`,
+      const makeCleanProduct = (item: ParsedCsvProduct, id: string): Product => {
+        const clean: Product = {
+          id,
           name: item.name.trim(),
           barcode: item.barcode.trim(),
           category: item.category.trim() || 'عام',
-          costPrice: item.costPrice || 0,
-          sellingPrice: item.sellingPrice || 0,
-          stock: item.stock || 0,
-          minStock: item.minStock || 2,
-          imageUrl: item.imageUrl || undefined,
-          description: item.description || undefined,
+          costPrice: Number(item.costPrice) || 0,
+          sellingPrice: Number(item.sellingPrice) || 0,
+          stock: Number(item.stock) || 0,
+          minStock: Number(item.minStock) > 0 ? Number(item.minStock) : 2,
           isDeleted: false
-        }));
+        };
+        if (typeof item.imageUrl === 'string' && item.imageUrl.trim()) {
+          clean.imageUrl = item.imageUrl;
+        }
+        if (typeof item.description === 'string' && item.description.trim()) {
+          clean.description = item.description;
+        }
+        return clean;
+      };
+
+      if (restoreMode === 'full_replace') {
+        const newProductList: Product[] = itemsToProcess.map((item, idx) =>
+          makeCleanProduct(item, `prod-restored-${Date.now()}-${idx}`)
+        );
 
         if (onRestoreProducts) {
-          onRestoreProducts(newProductList);
+          const syncRes = await onRestoreProducts(newProductList, true);
+          soundManager.playSuccessChime();
+          if (syncRes && typeof syncRes === 'object' && 'synced' in syncRes && !syncRes.synced) {
+            showToast(
+              `تم حفظ ${newProductList.length} صنف محلياً، لكن تمت مزامنة ${syncRes.savedCount} فقط مع السحابة. تحقق من الاتصال.`,
+              'warning'
+            );
+          } else {
+            showToast(
+              `تمت استعادة ومزامنة المخزون بنجاح بـ ${newProductList.length} صنف${imagesCount > 0 ? ` (مع ${imagesCount} صورة)` : ''}!`,
+              'success'
+            );
+          }
         } else if (onBulkAddProducts) {
-          onBulkAddProducts(newProductList.map(p => ({
-            name: p.name,
-            barcode: p.barcode,
-            costPrice: p.costPrice,
-            sellingPrice: p.sellingPrice,
-            stock: p.stock,
-            minStock: p.minStock,
-            category: p.category || 'عام',
-            imageUrl: p.imageUrl,
-            description: p.description
-          })));
+          onBulkAddProducts(newProductList.map(({ id: _id, isDeleted: _del, ...rest }) => ({ ...rest, category: rest.category || 'عام' })));
+          soundManager.playSuccessChime();
+          showToast(`تمت استعادة المخزون بنجاح بـ ${newProductList.length} صنف${imagesCount > 0 ? ` (مع ${imagesCount} صورة)` : ''}!`, 'success');
         }
 
-        soundManager.playSuccessChime();
-        showToast(`تمت استعادة المخزون بنجاح بـ ${newProductList.length} صنف${imagesCount > 0 ? ` (مع ${imagesCount} صورة)` : ''}!`, 'success');
         onClose();
         return;
       }
 
       // Merge & Update or Add New Only
+      // Build ONE unified product list when onRestoreProducts is available so updates & additions never race/overwrite each other
+      const mergedMap = new Map<string, Product>();
+      existingProducts.forEach(p => {
+        if (p && p.id) mergedMap.set(p.id, { ...p });
+      });
+
       const itemsToAdd: Array<{
         name: string;
         barcode: string;
@@ -559,58 +578,80 @@ export default function CsvRestoreProductsModal({
 
       let updatedCount = 0;
       let addedCount = 0;
+      const ts = Date.now();
 
-      itemsToProcess.forEach(item => {
+      itemsToProcess.forEach((item, idx) => {
         if (item.isExisting && item.existingProductId) {
           if (restoreMode === 'merge_update') {
-            const existingProd = existingProducts.find(p => p.id === item.existingProductId);
-            if (existingProd && onUpdateProduct) {
-              const updatedStock = stockHandling === 'add' 
+            const existingProd = mergedMap.get(item.existingProductId);
+            if (existingProd) {
+              const updatedStock = stockHandling === 'add'
                 ? (existingProd.stock || 0) + (item.stock || 0)
                 : (item.stock || 0);
 
               const updatedProd: Product = {
                 ...existingProd,
+                name: item.name.trim() || existingProd.name,
                 stock: updatedStock,
                 costPrice: item.costPrice > 0 ? item.costPrice : existingProd.costPrice,
                 sellingPrice: item.sellingPrice > 0 ? item.sellingPrice : existingProd.sellingPrice,
                 category: item.category || existingProd.category,
-                imageUrl: item.imageUrl || existingProd.imageUrl,
-                description: item.description || existingProd.description
+                isDeleted: false
               };
-              onUpdateProduct(updatedProd);
+              const resolvedImg = item.imageUrl?.trim() || existingProd.imageUrl?.trim();
+              const resolvedDesc = item.description?.trim() || existingProd.description?.trim();
+              if (resolvedImg) updatedProd.imageUrl = resolvedImg;
+              else delete updatedProd.imageUrl;
+              if (resolvedDesc) updatedProd.description = resolvedDesc;
+              else delete updatedProd.description;
+
+              mergedMap.set(existingProd.id, updatedProd);
               updatedCount++;
             }
           }
-          // If 'add_new_only', we skip existing products
+          // If 'add_new_only', skip existing products
         } else {
-          // New Product
-          itemsToAdd.push({
-            name: item.name.trim(),
-            barcode: item.barcode.trim(),
-            category: item.category.trim() || 'عام',
-            costPrice: item.costPrice || 0,
-            sellingPrice: item.sellingPrice || 0,
-            stock: item.stock || 0,
-            minStock: item.minStock || 2,
-            imageUrl: item.imageUrl || undefined,
-            description: item.description || undefined
-          });
+          const newProd = makeCleanProduct(item, `prod-restored-${ts}-${idx}`);
+          mergedMap.set(newProd.id, newProd);
+          const { id: _id, isDeleted: _del, ...addPayload } = newProd;
+          itemsToAdd.push({ ...addPayload, category: addPayload.category || 'عام' });
           addedCount++;
         }
       });
 
-      if (itemsToAdd.length > 0 && onBulkAddProducts) {
-        onBulkAddProducts(itemsToAdd);
+      if (onRestoreProducts && (addedCount > 0 || updatedCount > 0)) {
+        const finalMergedList = Array.from(mergedMap.values());
+        const syncRes = await onRestoreProducts(finalMergedList, false);
+        soundManager.playSuccessChime();
+        if (syncRes && typeof syncRes === 'object' && 'synced' in syncRes && !syncRes.synced) {
+          showToast(
+            `تم الاستيراد محلياً (إضافة ${addedCount}${restoreMode === 'merge_update' ? `، تحديث ${updatedCount}` : ''})، لكن مزامنة السحابة جزئية (${syncRes.savedCount}/${finalMergedList.length}).`,
+            'warning'
+          );
+        } else {
+          showToast(
+            `تم الاستيراد والمزامنة بنجاح: إضافة ${addedCount} صنف جديد${restoreMode === 'merge_update' ? ` وتحديث ${updatedCount} صنف` : ''}`,
+            'success'
+          );
+        }
+      } else {
+        if (updatedCount > 0 && onUpdateProduct) {
+          mergedMap.forEach(prod => {
+            const orig = existingProducts.find(p => p.id === prod.id);
+            if (orig && orig !== prod) onUpdateProduct(prod);
+          });
+        }
+        if (itemsToAdd.length > 0 && onBulkAddProducts) {
+          onBulkAddProducts(itemsToAdd);
+        }
+        soundManager.playSuccessChime();
+        showToast(
+          `تم الاستيراد بنجاح: إضافة ${addedCount} صنف جديد${restoreMode === 'merge_update' ? ` وتحديث ${updatedCount} صنف` : ''}`,
+          'success'
+        );
       }
 
-      soundManager.playSuccessChime();
-      showToast(
-        `تم الاستيراد بنجاح: إضافة ${addedCount} صنف جديد${restoreMode === 'merge_update' ? ` وتحديث ${updatedCount} صنف` : ''}`,
-        'success'
-      );
       onClose();
-
     } catch (err) {
       console.error('Execute CSV Restore Error:', err);
       showToast('حدث خطأ أثناء حفظ الأصناف. يرجى المحاولة مجدداً.', 'error');

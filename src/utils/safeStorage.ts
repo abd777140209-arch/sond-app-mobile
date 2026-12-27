@@ -215,7 +215,23 @@ export function safeSetItem(key: string, value: string): boolean {
           return true;
         }
 
-        // If array, keep latest 15 items
+        // Never truncate products catalog to 15 items; strip heavy base64 images from localStorage copy instead
+        if (key === 'smart_accounting_products') {
+          const parsedArr = JSON.parse(value);
+          if (Array.isArray(parsedArr)) {
+            const lightweight = parsedArr.map((item) => {
+              if (item && typeof item === 'object' && typeof item.imageUrl === 'string' && item.imageUrl.startsWith('data:')) {
+                const { imageUrl: _drop, ...rest } = item;
+                return rest;
+              }
+              return item;
+            });
+            localStorage.setItem(key, JSON.stringify(lightweight));
+            return true;
+          }
+        }
+
+        // If other array, keep latest 15 items
         const parsedArr = JSON.parse(value);
         if (Array.isArray(parsedArr) && parsedArr.length > 15) {
           const trimmed = parsedArr.slice(0, 15);
