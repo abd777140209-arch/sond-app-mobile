@@ -2,12 +2,11 @@ package com.sanad.accounting
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
-import android.webkit.WebResourceResponse
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -32,7 +31,8 @@ class OtaUpdater(
     private val reloadWebView: () -> Unit
 ) {
     companion object {
-        private const val LOCAL_PREFIX = "file:///android_asset/public/"
+        const val LOCAL_APP_URL = "file:///android_asset/public/index.html"
+        private const val COMPLETE_MARKER = ".sanad-bundle-complete"
         private const val PREFS_NAME = "sanad_ota_prefs"
         private const val KEY_CUSTOM_URL = "custom_manifest_url"
         private const val KEY_ACTIVE_BUILD_ID = "active_build_id"
@@ -152,7 +152,17 @@ class OtaUpdater(
         if (dirPath.isBlank()) return null
         val dir = File(dirPath)
         val index = File(dir, "index.html")
-        return if (dir.exists() && index.exists()) dir else null
+        val marker = File(dir, COMPLETE_MARKER)
+        return if (dir.exists() && index.exists() && marker.exists()) dir else null
+    }
+
+    fun getStartUrl(): String {
+        val activeDir = getActiveBundleDir()
+        return if (activeDir != null) {
+            Uri.fromFile(File(activeDir, "index.html")).toString()
+        } else {
+            LOCAL_APP_URL
+        }
     }
 
     private fun getLocalManifest(activeDir: File?): JSONObject? {
@@ -263,6 +273,7 @@ class OtaUpdater(
     private data class DiffResult(
         val changed: List<Pair<String, JSONObject>>,
         val reusedFromActive: List<Pair<String, File>>,
+        val reusedFromBundled: List<String>,
         val downloadBytes: Long,
         val totalBytes: Long
     )
@@ -270,7 +281,13 @@ class OtaUpdater(
     private fun assetExistsAndMatches(rel: String, expectedHash: String, bundledManifest: JSONObject?): Boolean {
         val hashLower = expectedHash.lowercase(Locale.US)
         val manifestHash = bundledManifest?.optJSONObject("files")?.optJSONObject(rel)?.optString("sha256", "")?.lowercase(Locale.US)
-        if (manifestHash == hashLower) return true
+        if (manifestHash == hashLower) {
+            return try {
+                context.assets.open("public/$rel").use { true }
+            } catch (e: Exception) {
+                false
+            }
+        }
         return try {
             val bytes = context.assets.open("public/$rel").use { it.readBytes() }
             sha256Hex(bytes) == hashLower
@@ -284,6 +301,7 @@ class OtaUpdater(
         val files = remote.getJSONObject("files")
         val changed = mutableListOf<Pair<String, JSONObject>>()
         val reusedFromActive = mutableListOf<Pair<String, File>>()
+        val reusedFromBundled = mutableListOf<String>()
         var downloadBytes = 0L
         var totalBytes = 0L
 
@@ -308,8 +326,9 @@ class OtaUpdater(
                 }
             }
 
-            // 2. Check APK bundled assets/public/ (served directly via fallback in shouldInterceptRequest)
+            // 2. Check APK bundled assets/public/ (will be copied locally into bundle folder)
             if (!matched && assetExistsAndMatches(rel, expectedHash, bundledManifest)) {
+                reusedFromBundled.add(rel)
                 matched = true
             }
 
@@ -319,7 +338,7 @@ class OtaUpdater(
             }
         }
 
-        return DiffResult(changed, reusedFromActive, downloadBytes, totalBytes)
+        return DiffResult(changed, reusedFromActive, reusedFromBundled, downloadBytes, totalBytes)
     }
 
     fun getStatusJson(): JSONObject {
@@ -465,7 +484,7 @@ class OtaUpdater(
 
                 val stagingCanonical = workDir.canonicalPath
 
-                // 1. Copy still-valid files from previous active OTA bundle
+                // 1a. Copy still-valid files from previous active OTA bundle
                 for ((rel, srcFile) in diff.reusedFromActive) {
                     val dest = File(workDir, rel)
                     if (!dest.canonicalPath.startsWith(stagingCanonical + File.separator)) {
@@ -473,6 +492,20 @@ class OtaUpdater(
                     }
                     dest.parentFile?.mkdirs()
                     srcFile.copyTo(dest, overwrite = true)
+                }
+
+                // 1b. Copy unchanged files from APK bundled assets/public/ so the bundle is 100% self-contained
+                for (rel in diff.reusedFromBundled) {
+                    val dest = File(workDir, rel)
+                    if (!dest.canonicalPath.startsWith(stagingCanonical + File.separator)) {
+                        throw IllegalStateException("مسار ملف غير صالح: $rel")
+                    }
+                    dest.parentFile?.mkdirs()
+                    context.assets.open("public/$rel").use { input ->
+                        dest.outputStream().use { out ->
+                            input.copyTo(out)
+                        }
+                    }
                 }
 
                 // 2. Download ONLY changed files over HTTPS and verify SHA-256
@@ -504,8 +537,9 @@ class OtaUpdater(
                     emitProgress("downloading", i + 1, totalCount, downloaded, denom, pct)
                 }
 
-                // 3. Save manifest inside bundle for future differential updates
+                // 3. Save manifest + completion marker inside bundle before atomic switch
                 File(workDir, "ota-manifest.json").writeText(remote.toString(), Charsets.UTF_8)
+                File(workDir, COMPLETE_MARKER).writeText(remote.getString("buildId"), Charsets.UTF_8)
 
                 // 4. Verify index.html exists before switching
                 if (!File(workDir, "index.html").exists()) {
@@ -583,61 +617,5 @@ class OtaUpdater(
         return JSONObject()
             .put("ok", true)
             .put("status", getStatusJson())
-    }
-
-    private fun guessMimeType(path: String): String {
-        val lower = path.lowercase(Locale.US)
-        return when {
-            lower.endsWith(".html") || lower.endsWith(".htm") -> "text/html"
-            lower.endsWith(".js") || lower.endsWith(".mjs") -> "text/javascript"
-            lower.endsWith(".css") -> "text/css"
-            lower.endsWith(".json") -> "application/json"
-            lower.endsWith(".png") -> "image/png"
-            lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
-            lower.endsWith(".svg") -> "image/svg+xml"
-            lower.endsWith(".webp") -> "image/webp"
-            lower.endsWith(".gif") -> "image/gif"
-            lower.endsWith(".ico") -> "image/x-icon"
-            lower.endsWith(".woff2") -> "font/woff2"
-            lower.endsWith(".woff") -> "font/woff"
-            lower.endsWith(".ttf") -> "font/ttf"
-            lower.endsWith(".otf") -> "font/otf"
-            lower.endsWith(".mp3") -> "audio/mpeg"
-            lower.endsWith(".wav") -> "audio/wav"
-            lower.endsWith(".wasm") -> "application/wasm"
-            else -> "application/octet-stream"
-        }
-    }
-
-    /**
-     * Intercepts `file:///android_asset/public/...` requests and serves updated files
-     * directly from the active OTA bundle while keeping the WebView origin 100% unchanged
-     * (zero localStorage/IndexedDB loss across Android versions!).
-     */
-    fun interceptRequest(urlStr: String): WebResourceResponse? {
-        if (!urlStr.startsWith(LOCAL_PREFIX)) return null
-        val activeDir = getActiveBundleDir() ?: return null
-
-        val rawRel = urlStr.removePrefix(LOCAL_PREFIX)
-            .substringBefore('?')
-            .substringBefore('#')
-        val rel = if (rawRel.isEmpty()) "index.html" else rawRel
-        if (!isSafeRelativePath(rel)) return null
-
-        return try {
-            val file = File(activeDir, rel)
-            val activeCanonical = activeDir.canonicalPath
-            if (!file.exists() || !file.isFile) return null
-            if (!file.canonicalPath.startsWith(activeCanonical + File.separator)) return null
-
-            val mime = guessMimeType(rel)
-            val headers = mapOf(
-                "Access-Control-Allow-Origin" to "*",
-                "Cache-Control" to "no-store"
-            )
-            WebResourceResponse(mime, "UTF-8", 200, "OK", headers, FileInputStream(file))
-        } catch (e: Exception) {
-            null
-        }
     }
 }

@@ -22,7 +22,6 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -198,7 +197,7 @@ class MainActivity : AppCompatActivity() {
             reloadWebView = {
                 runOnUiThread {
                     webView.clearCache(true)
-                    webView.loadUrl(LOCAL_APP_URL)
+                    webView.loadUrl(otaUpdater.getStartUrl())
                 }
             }
         )
@@ -206,7 +205,7 @@ class MainActivity : AppCompatActivity() {
         requestRequiredPermissions()
         configureWebView()
 
-        webView.loadUrl(LOCAL_APP_URL)
+        webView.loadUrl(otaUpdater.getStartUrl())
     }
 
     @Suppress("DEPRECATION")
@@ -258,19 +257,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): WebResourceResponse? {
-                val url = request?.url?.toString() ?: return null
-                val intercepted = otaUpdater.interceptRequest(url)
-                if (intercepted != null) return intercepted
-                return super.shouldInterceptRequest(view, request)
-            }
-
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (!didAutoCheckOta && url?.startsWith("file:///android_asset/public/") == true) {
+                if (!didAutoCheckOta && url?.startsWith("file://") == true) {
                     didAutoCheckOta = true
                     view?.postDelayed({
                         otaUpdater.checkForUpdatesAsync(notifyBannerIfUpdate = true)
@@ -285,12 +274,13 @@ class MainActivity : AppCompatActivity() {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
-                    if (otaUpdater.getActiveBundleDir() != null && !rollbackAttempted) {
+                    val reqUrl = request.url?.toString() ?: ""
+                    if (otaUpdater.getActiveBundleDir() != null && reqUrl != LOCAL_APP_URL && !rollbackAttempted) {
                         rollbackAttempted = true
                         otaUpdater.resetToBundled(
                             "تم الرجوع تلقائياً للنسخة المدمجة (${error?.description ?: "خطأ في التحميل"})"
                         )
-                    } else {
+                    } else if (reqUrl != LOCAL_APP_URL) {
                         view?.loadUrl(LOCAL_APP_URL)
                     }
                 }

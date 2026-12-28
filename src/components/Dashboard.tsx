@@ -243,7 +243,7 @@ export default function Dashboard({
               {settings.storeName && settings.storeName.trim() ? settings.storeName : 'نظام سند المحاسبي المتكامل'}
             </h1>
             <div className="flex flex-wrap items-center gap-2 text-slate-500 text-xs mt-0.5">
-              <span>لوحة القيادة المالية</span>
+              <span>{new Date().toLocaleDateString('ar-SA', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">{activeProducts.length} صنف</span>
               <span aria-hidden="true">·</span>
