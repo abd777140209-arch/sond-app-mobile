@@ -25,6 +25,12 @@ import {
   CheckCircle2,
   Paperclip,
   Maximize2,
+  Minimize2,
+  PanelLeft,
+  PanelBottom,
+  ChevronDown,
+  ChevronUp,
+  Undo2,
   Tag,
   RotateCcw,
   Package,
@@ -113,6 +119,61 @@ export default function POS({
   const [posError, setPosError] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('الكل');
   const [catalogViewMode, setCatalogViewMode] = useState<'grid' | 'list'>('grid');
+
+  // Persisted Cart Layout Controls (Position: bottom/side, View: normal/expanded/collapsed)
+  const [cartPosition, setCartPosition] = useState<'bottom' | 'side'>(() => {
+    try {
+      const saved = localStorage.getItem('sanad_pos_cart_position');
+      return saved === 'side' ? 'side' : 'bottom';
+    } catch {
+      return 'bottom';
+    }
+  });
+  const [cartViewMode, setCartViewMode] = useState<'normal' | 'expanded' | 'collapsed'>(() => {
+    try {
+      const saved = localStorage.getItem('sanad_pos_cart_view_mode');
+      return saved === 'expanded' || saved === 'collapsed' ? saved : 'normal';
+    } catch {
+      return 'normal';
+    }
+  });
+  const lastOpenCartModeRef = useRef<'normal' | 'expanded'>('normal');
+  const [confirmClearCart, setConfirmClearCart] = useState(false);
+  const [clearedCartSnapshot, setClearedCartSnapshot] = useState<{
+    cart: InvoiceItem[];
+    discountInput: number;
+    cashTenderedInput: string;
+    selectedCustomerId: string;
+    paymentMethod: PaymentMethodKey;
+    referenceNumber: string;
+    proofImage: string;
+  } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('sanad_pos_cart_position', cartPosition);
+    } catch {
+      // ignore storage errors
+    }
+  }, [cartPosition]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('sanad_pos_cart_view_mode', cartViewMode);
+    } catch {
+      // ignore storage errors
+    }
+    if (cartViewMode !== 'collapsed') {
+      lastOpenCartModeRef.current = cartViewMode;
+    }
+  }, [cartViewMode]);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    };
+  }, []);
 
   const proofFileInputRef = useRef<HTMLInputElement>(null);
   const productPhotoInputRef = useRef<HTMLInputElement>(null);
@@ -427,7 +488,25 @@ export default function POS({
     setCart(prevCart => prevCart.filter(item => item.productId !== productId));
   };
 
-  const clearCart = () => {
+  const clearCart = (withUndo = false) => {
+    if (withUndo && cart.length > 0) {
+      setClearedCartSnapshot({
+        cart: [...cart],
+        discountInput,
+        cashTenderedInput,
+        selectedCustomerId,
+        paymentMethod,
+        referenceNumber,
+        proofImage,
+      });
+      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = window.setTimeout(() => {
+        setClearedCartSnapshot(null);
+      }, 6500);
+    } else if (!withUndo) {
+      setClearedCartSnapshot(null);
+      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    }
     soundManager.playWarningBeep();
     setCart([]);
     setDiscountInput(0);
@@ -438,6 +517,37 @@ export default function POS({
     setProofImage('');
     if (proofFileInputRef.current) proofFileInputRef.current.value = '';
     setPosError('');
+    setConfirmClearCart(false);
+  };
+
+  const restoreClearedCart = () => {
+    if (!clearedCartSnapshot) return;
+    soundManager.playSuccessChime();
+    setCart(clearedCartSnapshot.cart);
+    setDiscountInput(clearedCartSnapshot.discountInput);
+    setCashTenderedInput(clearedCartSnapshot.cashTenderedInput);
+    setSelectedCustomerId(clearedCartSnapshot.selectedCustomerId);
+    setPaymentMethod(clearedCartSnapshot.paymentMethod);
+    setReferenceNumber(clearedCartSnapshot.referenceNumber);
+    setProofImage(clearedCartSnapshot.proofImage);
+    setClearedCartSnapshot(null);
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+  };
+
+  const toggleCartPosition = () => {
+    soundManager.playScanBeep();
+    setCartPosition(prev => (prev === 'side' ? 'bottom' : 'side'));
+  };
+
+  const toggleCartExpand = () => {
+    soundManager.playScanBeep();
+    setCartViewMode(prev => (prev === 'expanded' ? 'normal' : 'expanded'));
+  };
+
+  const toggleCartCollapse = () => {
+    soundManager.playScanBeep();
+    setConfirmClearCart(false);
+    setCartViewMode(prev => (prev === 'collapsed' ? lastOpenCartModeRef.current : 'collapsed'));
   };
 
   // Calculations
@@ -768,11 +878,25 @@ export default function POS({
         </div>
       )}
 
-      {/* 2. MAIN VERTICAL WORKSPACE: FULL-WIDTH PRODUCTS CATALOG ABOVE + PERMANENT CHECKOUT BELOW */}
-      <div className="space-y-4">
+      {/* 2. MAIN WORKSPACE: DYNAMIC SIDE OR BOTTOM CART LAYOUT */}
+      <div
+        className={
+          cartPosition === 'side' && cartViewMode !== 'collapsed'
+            ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 items-start'
+            : 'space-y-4'
+        }
+      >
 
-        {/* CATALOG ZONE (Always 100% Full Screen Width) */}
-        <div className="w-full space-y-3.5">
+        {/* CATALOG ZONE */}
+        <div
+          className={
+            cartPosition === 'side' && cartViewMode !== 'collapsed'
+              ? cartViewMode === 'expanded'
+                ? 'lg:col-span-5 xl:col-span-6 w-full space-y-3.5 min-w-0'
+                : 'lg:col-span-7 xl:col-span-8 w-full space-y-3.5 min-w-0'
+              : 'w-full space-y-3.5'
+          }
+        >
 
           {/* Search, Barcode & View Switcher Card */}
           <div className="p-3.5 sm:p-4 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-3">
@@ -895,7 +1019,15 @@ export default function POS({
                 )}
               </div>
             ) : catalogViewMode === 'grid' ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3 max-h-[540px] overflow-y-auto pl-1">
+              <div
+                className={
+                  cartPosition === 'side' && cartViewMode !== 'collapsed'
+                    ? cartViewMode === 'expanded'
+                      ? 'grid grid-cols-2 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 sm:gap-3 max-h-[600px] overflow-y-auto pl-1'
+                      : 'grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3 max-h-[600px] overflow-y-auto pl-1'
+                    : 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3 max-h-[540px] overflow-y-auto pl-1'
+                }
+              >
                 {filteredProducts.map(product => {
                   const inCartItem = cart.find(i => i.productId === product.id);
                   const isOutOfStock = product.stock <= 0;
@@ -1085,13 +1217,208 @@ export default function POS({
           </div>
         </div>
 
-        {/* CHECKOUT & GRAND TOTAL ZONE (Always Permanently Below Products) */}
-        <div className="w-full space-y-3.5">
+        {/* CHECKOUT & GRAND TOTAL ZONE (Dynamic Side / Bottom / Expanded / Collapsed) */}
+        <div
+          className={
+            cartPosition === 'side' && cartViewMode !== 'collapsed'
+              ? cartViewMode === 'expanded'
+                ? 'lg:col-span-7 xl:col-span-6 w-full space-y-3.5 min-w-0 lg:sticky lg:top-4'
+                : 'lg:col-span-5 xl:col-span-4 w-full space-y-3.5 min-w-0 lg:sticky lg:top-4'
+              : 'w-full space-y-3.5'
+          }
+        >
 
           {/* Hero Checkout Panel */}
-          <div className="p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-4">
+          <div className={`rounded-2xl bg-white border border-slate-200 shadow-sm ${cartViewMode === 'collapsed' ? 'p-3 sm:p-3.5 space-y-2.5' : 'p-4 sm:p-5 space-y-4'}`}>
 
-            {/* GRAND TOTAL BANNER (Inspired by the crisp blue summary banner in mockup) */}
+            {/* COMPACT CART HEADER & CONTROL BAR (Matching Navigation Sidebar Control Style) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-blue-50 border border-blue-200/70 flex items-center justify-center text-blue-600 shrink-0">
+                  <ShoppingCart className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <h3 className="text-xs sm:text-sm font-black text-slate-900 truncate">
+                      سلة الفاتورة الحالية
+                    </h3>
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-600 font-mono tabular-nums whitespace-nowrap">
+                      {cart.length} أصناف · {totalCartPieces} قطعة
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Control Buttons Toolbar */}
+              <div className="flex items-center gap-1.5 flex-wrap shrink-0" role="toolbar" aria-label="أدوات التحكم في سلة الفاتورة">
+                {/* 1. Position Toggle: Side / Bottom */}
+                <button
+                  id="pos_cart_toggle_position_btn"
+                  type="button"
+                  onClick={toggleCartPosition}
+                  className={`px-2 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer flex items-center gap-1 whitespace-nowrap ${
+                    cartPosition === 'side'
+                      ? 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-700'
+                      : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                  }`}
+                  title={cartPosition === 'side' ? 'نقل السلة أسفل الأصناف بكامل العرض' : 'نقل السلة بجانب الأصناف'}
+                  aria-label={cartPosition === 'side' ? 'نقل السلة أسفل الأصناف' : 'نقل السلة بجانب الأصناف'}
+                >
+                  {cartPosition === 'side' ? (
+                    <PanelBottom className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  ) : (
+                    <PanelLeft className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  )}
+                  <span className="hidden sm:inline">{cartPosition === 'side' ? 'سفلي' : 'جانبي'}</span>
+                </button>
+
+                {/* 2. Expand / Normal Toggle */}
+                <button
+                  id="pos_cart_toggle_expand_btn"
+                  type="button"
+                  onClick={toggleCartExpand}
+                  className={`px-2 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer flex items-center gap-1 whitespace-nowrap ${
+                    cartViewMode === 'expanded'
+                      ? 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-700'
+                      : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                  }`}
+                  title={cartViewMode === 'expanded' ? 'إرجاع السلة للحجم العادي' : 'توسيع السلة لمراجعة الأصناف بوضوح'}
+                  aria-label={cartViewMode === 'expanded' ? 'تصغير السلة' : 'توسيع السلة'}
+                >
+                  {cartViewMode === 'expanded' ? (
+                    <Minimize2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  )}
+                  <span className="hidden sm:inline">{cartViewMode === 'expanded' ? 'تصغير' : 'توسيع'}</span>
+                </button>
+
+                {/* 3. Collapse / Quick Open Toggle */}
+                <button
+                  id="pos_cart_toggle_collapse_btn"
+                  type="button"
+                  onClick={toggleCartCollapse}
+                  className="px-2 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-bold transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                  title={cartViewMode === 'collapsed' ? 'فتح السلة' : 'طيّ السلة لشريط مختصر'}
+                  aria-label={cartViewMode === 'collapsed' ? 'فتح السلة' : 'طيّ السلة'}
+                >
+                  {cartViewMode === 'collapsed' ? (
+                    <ChevronUp className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  )}
+                  <span className="hidden sm:inline">{cartViewMode === 'collapsed' ? 'فتح' : 'طيّ'}</span>
+                </button>
+
+                {/* 4. Clear Cart with Inline Confirmation */}
+                {confirmClearCart && cart.length > 0 ? (
+                  <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-xl px-1.5 py-0.5">
+                    <span className="text-[10px] font-bold text-rose-800 whitespace-nowrap px-1">
+                      تصفير ({cart.length})؟
+                    </span>
+                    <button
+                      id="pos_cart_confirm_clear_btn"
+                      type="button"
+                      onClick={() => clearCart(true)}
+                      className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold transition cursor-pointer whitespace-nowrap"
+                    >
+                      تأكيد
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearCart(false)}
+                      className="px-1.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 text-[10px] font-bold transition cursor-pointer whitespace-nowrap"
+                    >
+                      إلغاء
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    id="pos_cart_clear_btn"
+                    type="button"
+                    disabled={cart.length === 0}
+                    onClick={() => {
+                      soundManager.playWarningBeep();
+                      setConfirmClearCart(true);
+                    }}
+                    className={`px-2 py-1.5 rounded-xl border text-[11px] font-bold transition flex items-center gap-1 whitespace-nowrap ${
+                      cart.length === 0
+                        ? 'bg-slate-50 border-slate-200 text-slate-300 cursor-not-allowed'
+                        : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700 cursor-pointer'
+                    }`}
+                    title={cart.length === 0 ? 'السلة فارغة' : 'تصفير سلة الفاتورة الحالية'}
+                    aria-label="تصفير السلة"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">تصفير</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Quick Undo Banner after Clearing Cart */}
+            {clearedCartSnapshot && cart.length === 0 && (
+              <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold flex flex-wrap items-center justify-between gap-2">
+                <span>تم تصفير سلة الفاتورة ({clearedCartSnapshot.cart.length} أصناف)</span>
+                <button
+                  id="pos_cart_undo_clear_btn"
+                  type="button"
+                  onClick={restoreClearedCart}
+                  className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer transition"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span>تراجع</span>
+                </button>
+              </div>
+            )}
+
+            {/* COLLAPSED COMPACT SUMMARY BAR (Keeps Total, Count, Open & Checkout Accessible!) */}
+            {cartViewMode === 'collapsed' ? (
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <div className="px-3 py-2 rounded-xl bg-blue-600 text-white font-mono tabular-nums flex items-center gap-2 shadow-xs">
+                    <span className="text-[11px] text-blue-100 font-sans font-bold">الإجمالي:</span>
+                    <span className="text-base sm:text-lg font-black dir-ltr">
+                      {cartTotal.toLocaleString()} {currency}
+                    </span>
+                  </div>
+                  <span className="text-xs font-bold text-slate-600 font-mono tabular-nums">
+                    {cart.length} أصناف · {totalCartPieces} قطعة
+                    {!selectedCurrObj?.isBase && (
+                      <span className="text-amber-700 mr-2 dir-ltr">
+                        ≈ {convertedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {selectedCurrObj?.symbol || saleCurrencySymbol}
+                      </span>
+                    )}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={toggleCartCollapse}
+                    className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
+                  >
+                    <ChevronUp className="w-3.5 h-3.5 text-blue-600" />
+                    <span>فتح السلة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCheckout}
+                    disabled={cart.length === 0}
+                    className={`px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 shadow-sm ${
+                      cart.length > 0
+                        ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/20'
+                        : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed shadow-none'
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>إصدار وتثبيت الفاتورة</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+            <>
+            {/* GRAND TOTAL BANNER */}
             <div className="rounded-2xl bg-blue-600 text-white p-4 shadow-md space-y-3">
               <div className="flex items-start justify-between gap-2">
                 <div>
@@ -1137,29 +1464,39 @@ export default function POS({
               </div>
             </div>
 
-            {/* Cart Items + Payment/Checkout Split inside Bottom Panel on Wide Screens */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-              <div className="lg:col-span-7 space-y-3">
-                {/* Cart Header & Clear Button */}
-                <div className="flex justify-between items-center pb-2 border-b border-slate-100">
-                  <div className="flex items-center gap-2">
-                    <ShoppingCart className="w-4 h-4 text-blue-600" />
-                    <h3 className="text-sm font-black text-slate-900">سلة الفاتورة الحالية</h3>
-                  </div>
-
-                  {cart.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={clearCart}
-                      className="text-xs font-bold text-rose-600 hover:bg-rose-50 px-2.5 py-1 rounded-lg transition cursor-pointer"
-                    >
-                      فاتورة جديدة / مسح
-                    </button>
-                  )}
-                </div>
-
+            {/* Cart Items + Payment/Checkout Layout (Adapts cleanly to side/bottom/expanded) */}
+            <div
+              className={
+                cartPosition === 'side' && cartViewMode === 'normal'
+                  ? 'space-y-4'
+                  : cartPosition === 'bottom' && cartViewMode === 'expanded'
+                    ? 'space-y-4'
+                    : cartPosition === 'side' && cartViewMode === 'expanded'
+                      ? 'grid grid-cols-1 xl:grid-cols-12 gap-4 items-start'
+                      : 'grid grid-cols-1 lg:grid-cols-12 gap-4 items-start'
+              }
+            >
+              <div
+                className={
+                  cartPosition === 'side' && cartViewMode === 'normal'
+                    ? 'space-y-3'
+                    : cartPosition === 'bottom' && cartViewMode === 'expanded'
+                      ? 'space-y-3'
+                      : cartPosition === 'side' && cartViewMode === 'expanded'
+                        ? 'xl:col-span-7 space-y-3'
+                        : 'lg:col-span-7 space-y-3'
+                }
+              >
                 {/* Cart Items with Product Thumbnails */}
-                <div className="space-y-2.5 max-h-[340px] overflow-y-auto pl-1">
+                <div
+                  className={`space-y-2.5 overflow-y-auto pl-1 ${
+                    cartViewMode === 'expanded'
+                      ? 'max-h-[580px]'
+                      : cartPosition === 'side'
+                        ? 'max-h-[300px]'
+                        : 'max-h-[340px]'
+                  }`}
+                >
               {cart.length === 0 ? (
                 <div className="py-10 text-center text-slate-400 text-xs space-y-1.5">
                   <ShoppingCart className="w-8 h-8 mx-auto opacity-35" />
@@ -1308,7 +1645,17 @@ export default function POS({
               </div>
 
               {/* Payment Method, Customer, Discount & Cash Change */}
-              <div className="lg:col-span-5 space-y-3 pt-3 lg:pt-0 border-t lg:border-t-0 lg:border-r border-slate-100 lg:pr-4">
+              <div
+                className={
+                  cartPosition === 'side' && cartViewMode === 'normal'
+                    ? 'space-y-3 pt-3 border-t border-slate-100'
+                    : cartPosition === 'bottom' && cartViewMode === 'expanded'
+                      ? 'space-y-3 pt-4 border-t border-slate-100'
+                      : cartPosition === 'side' && cartViewMode === 'expanded'
+                        ? 'xl:col-span-5 space-y-3 pt-3 xl:pt-0 border-t xl:border-t-0 xl:border-r border-slate-100 xl:pr-4'
+                        : 'lg:col-span-5 space-y-3 pt-3 lg:pt-0 border-t lg:border-t-0 lg:border-r border-slate-100 lg:pr-4'
+                }
+              >
 
               {/* Payment Methods Grid */}
               <div className="space-y-1.5">
@@ -1556,7 +1903,10 @@ export default function POS({
                 {cart.length > 0 && (
                   <button
                     type="button"
-                    onClick={clearCart}
+                    onClick={() => {
+                      soundManager.playWarningBeep();
+                      setConfirmClearCart(true);
+                    }}
                     className="px-3.5 py-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold border border-slate-200 transition cursor-pointer shrink-0"
                     title="بدء فاتورة جديدة"
                   >
@@ -1566,6 +1916,8 @@ export default function POS({
               </div>
             </div>
             </div>
+            </>
+            )}
           </div>
 
           {/* TOP MOVING PRODUCTS MINI WIDGET (Real live data from invoices) */}
