@@ -27,6 +27,15 @@ jobs:
       - name: Build Web Assets
         run: npm run build
 
+      - name: Generate Baseline OTA Manifest & Config
+        shell: bash
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          OTA_NOTES="$COMMIT_MSG" node scripts/generate-ota-manifest.mjs
+          node -e "const fs=require('fs'); const url='https://raw.githubusercontent.com/' + process.env.REPO + '/ota-web/ota-manifest.json'; fs.writeFileSync('ota-config.json', JSON.stringify({ manifestUrl: url, channel: 'ota-web' }, null, 2)); console.log('Wrote ota-config.json ->', url);"
+
       - name: Build Windows Setup Installer (.exe)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false

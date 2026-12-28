@@ -78,6 +78,7 @@ import SanadPhoneLedger from './components/SanadPhoneLedger';
 import SanadDeviceReceipt from './components/SanadDeviceReceipt';
 import SanadEnterpriseDashboard from './components/SanadEnterpriseDashboard';
 import PinCheckModal from './components/PinCheckModal';
+import DesktopUpdateBanner from './components/DesktopUpdateBanner';
 import DeveloperPortalModal from './components/DeveloperPortalModal';
 import PrinterInvoiceStudio from './components/PrinterInvoiceStudio';
 
@@ -3328,6 +3329,7 @@ export default function App() {
         </AnimatePresence>
       </div>
 
+      <DesktopUpdateBanner />
     </div>
   );
 }

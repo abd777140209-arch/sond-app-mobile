@@ -1,0 +1,68 @@
+name: Publish Live Web Update (OTA)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'src/**'
+      - 'index.html'
+      - 'public/**'
+      - 'package.json'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - 'scripts/generate-ota-manifest.mjs'
+      - '.github/workflows/web-ota-update.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: web-ota-publish
+  cancel-in-progress: true
+
+jobs:
+  publish-ota:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build Web Assets
+        run: npm run build
+
+      - name: Generate OTA Manifest (SHA-256)
+        shell: bash
+        run: |
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          OTA_NOTES="$COMMIT_MSG" node scripts/generate-ota-manifest.mjs
+
+      - name: Publish dist/ to ota-web branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          TMP_DIR="$(mktemp -d)"
+          cp -r dist/. "$TMP_DIR/"
+          cd "$TMP_DIR"
+          touch .nojekyll
+          git init -b ota-web
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "OTA web bundle ${GITHUB_SHA:0:7} (run ${GITHUB_RUN_NUMBER})"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" ota-web:ota-web

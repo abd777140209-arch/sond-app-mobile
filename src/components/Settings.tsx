@@ -51,6 +51,7 @@ import {
   Zap
 } from 'lucide-react';
 import PrinterInvoiceStudio from './PrinterInvoiceStudio';
+import DesktopUpdateCard from './DesktopUpdateCard';
 import { getEffectivePrinterSettings } from '../utils/printerDefaults';
 import { printSalesInvoiceThermalHTML } from '../services/ReceiptPrinter';
 import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
@@ -926,6 +927,8 @@ export default function Settings({
       {/* LEFT COLUMN: System Info & License (5 cols) */}
       <div className="lg:col-span-5 space-y-6">
         
+        <DesktopUpdateCard />
+
         {/* License Info Card */}
         <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-4">
           <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
