@@ -259,7 +259,7 @@ export default function MobileDashboardView({
               {settings.storeName && settings.storeName.trim() ? settings.storeName : 'نظام سند المحاسبي'}
             </h2>
             <p className="text-[11px] text-slate-500 font-medium mt-0.5">
-              ملخص الحسابات والأقسام السريعة
+              {new Date().toLocaleDateString('ar-SA', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
             </p>
           </div>
         </div>

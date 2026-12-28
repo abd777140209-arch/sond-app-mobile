@@ -525,8 +525,8 @@ export default function Navigation({
               </div>
             </div>
           )}
-          <div className="pt-1 text-center text-[10px] font-bold text-slate-400 select-none">
-            {isSidebarCollapsed ? 'v1.0.1' : 'الإصدار v1.0.1'}
+          <div className="pt-1 text-center text-[10px] font-bold text-emerald-600 select-none">
+            {isSidebarCollapsed ? 'v1.0.1' : 'الإصدار v1.0.1 · تحديث مباشر ✓'}
           </div>
         </div>
       </aside>
@@ -882,6 +882,9 @@ export default function Navigation({
                     </div>
                   </div>
                 )}
+              </div>
+              <div className="pt-1 text-center text-[10px] font-bold text-emerald-600 select-none">
+                الإصدار v1.0.1 · تحديث مباشر ✓
               </div>
             </motion.div>
           </div>
