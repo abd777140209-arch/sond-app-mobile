@@ -839,7 +839,7 @@ export default function App() {
     const activeDensity = settings?.density || 'comfortable';
     const activeMode = (settings?.deviceMode || 'mobile') === 'desktop' ? 'mode-desktop' : 'mode-mobile';
     const isDark = activeTheme !== 'light-clean';
-    const activeUiScale = Math.min(1.2, Math.max(0.8, settings?.uiScale ?? 1));
+    const activeUiScale = Math.min(1.2, Math.max(0.2, settings?.uiScale ?? 1));
     document.documentElement.className = `theme-${activeTheme} shape-${activeShape} density-${activeDensity} ${activeMode}${isDark ? ' dark' : ''}`;
     document.documentElement.style.fontSize = `${Math.round(16 * activeUiScale * 100) / 100}px`;
   }, [settings?.appTheme, settings?.cardShape, settings?.density, settings?.deviceMode, settings?.uiScale]);
@@ -2203,7 +2203,7 @@ export default function App() {
     showToast(isCurrentlyLight ? 'تم التفعيل: المظهر الداكن الفخم' : 'تم التفعيل: المظهر النهاري المضيء', 'info');
   };
 
-  const activeUiScale = Math.min(1.2, Math.max(0.8, settings.uiScale ?? 1));
+  const activeUiScale = Math.min(1.2, Math.max(0.2, settings.uiScale ?? 1));
 
   const handleChangeUiScale = (action: number | 'up' | 'down' | 'reset') => {
     soundManager.playScanBeep();
@@ -2213,9 +2213,9 @@ export default function App() {
     } else if (action === 'up') {
       nextScale = Math.min(1.2, Number((activeUiScale + 0.1).toFixed(2)));
     } else if (action === 'down') {
-      nextScale = Math.max(0.8, Number((activeUiScale - 0.1).toFixed(2)));
+      nextScale = Math.max(0.2, Number((activeUiScale - 0.1).toFixed(2)));
     } else {
-      nextScale = Math.min(1.2, Math.max(0.8, Number(action.toFixed(2))));
+      nextScale = Math.min(1.2, Math.max(0.2, Number(action.toFixed(2))));
     }
     if (nextScale === activeUiScale) return;
     handleSaveSettings({ ...settings, uiScale: nextScale });
@@ -2326,7 +2326,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleChangeUiScale('down')}
-              disabled={activeUiScale <= 0.8}
+              disabled={activeUiScale <= 0.2}
               className="p-1 rounded-lg hover:bg-white text-slate-700 disabled:opacity-35 transition cursor-pointer disabled:cursor-not-allowed"
               title="تصغير حجم القوائم داخل الأقسام"
               aria-label="تصغير حجم القوائم"
@@ -2380,7 +2380,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => handleChangeUiScale('down')}
-                      disabled={activeUiScale <= 0.8}
+                      disabled={activeUiScale <= 0.2}
                       className="py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 disabled:opacity-40 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                     >
                       <ArrowDown className="w-3.5 h-3.5" />
@@ -2402,6 +2402,23 @@ export default function App() {
                       <ArrowUp className="w-3.5 h-3.5" />
                       <span>تكبير</span>
                     </button>
+                  </div>
+                  <div className="pt-1 space-y-1">
+                    <input
+                      type="range"
+                      min={20}
+                      max={120}
+                      step={5}
+                      value={Math.round(activeUiScale * 100)}
+                      onChange={(e) => handleChangeUiScale(Number(e.target.value) / 100)}
+                      className="w-full accent-blue-600 cursor-pointer"
+                      aria-label="شريط تحديد حجم القوائم"
+                    />
+                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-400" dir="ltr">
+                      <span>20%</span>
+                      <span>70%</span>
+                      <span>120%</span>
+                    </div>
                   </div>
                 </div>
               </>
@@ -2491,7 +2508,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => handleChangeUiScale('down')}
-                        disabled={activeUiScale <= 0.8}
+                        disabled={activeUiScale <= 0.2}
                         className="w-6 h-6 rounded-md bg-white border border-slate-200 flex items-center justify-center text-slate-700 disabled:opacity-40 cursor-pointer"
                         title="تصغير"
                       >

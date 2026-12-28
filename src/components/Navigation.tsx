@@ -403,7 +403,7 @@ export default function Navigation({
                   <button
                     type="button"
                     onClick={() => onChangeUiScale('down')}
-                    disabled={uiScale <= 0.8}
+                    disabled={uiScale <= 0.2}
                     className="w-6 h-6 rounded-md bg-white border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                     title="تصغير حجم القوائم"
                   >
@@ -718,7 +718,7 @@ export default function Navigation({
                     <button
                       type="button"
                       onClick={() => onChangeUiScale('down')}
-                      disabled={uiScale <= 0.8}
+                      disabled={uiScale <= 0.2}
                       className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-40 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                       title="تصغير القوائم"
                     >
