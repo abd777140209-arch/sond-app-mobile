@@ -22,9 +22,11 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import org.json.JSONObject
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -45,8 +47,59 @@ class MainActivity : AppCompatActivity() {
     private val FILE_CHOOSER_REQUEST_CODE = 1002
 
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    private lateinit var otaUpdater: OtaUpdater
+    private var didAutoCheckOta = false
+    private var rollbackAttempted = false
 
-    class WebAppInterface(private val mContext: Context) {
+    class WebAppInterface(
+        private val mContext: Context,
+        private val otaUpdaterProvider: () -> OtaUpdater
+    ) {
+        @JavascriptInterface
+        fun otaGetStatus(): String {
+            return try {
+                otaUpdaterProvider().getStatusJson().toString()
+            } catch (e: Exception) {
+                JSONObject().put("supported", false).put("error", e.message ?: "").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun otaCheckUpdates() {
+            try {
+                otaUpdaterProvider().checkForUpdatesAsync(notifyBannerIfUpdate = false)
+            } catch (e: Exception) {
+                // ignore
+            }
+        }
+
+        @JavascriptInterface
+        fun otaDownloadAndApply() {
+            try {
+                otaUpdaterProvider().downloadAndApplyAsync()
+            } catch (e: Exception) {
+                // ignore
+            }
+        }
+
+        @JavascriptInterface
+        fun otaSetManifestUrl(rawUrl: String): String {
+            return try {
+                otaUpdaterProvider().setManifestUrl(rawUrl).toString()
+            } catch (e: Exception) {
+                JSONObject().put("ok", false).put("error", e.message ?: "خطأ في حفظ الرابط").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun otaResetBundled(): String {
+            return try {
+                otaUpdaterProvider().resetToBundled().toString()
+            } catch (e: Exception) {
+                JSONObject().put("ok", false).put("error", e.message ?: "خطأ أثناء العودة للنسخة المدمجة").toString()
+            }
+        }
+
         @JavascriptInterface
         fun getDeviceId(): String {
             return try {
@@ -133,6 +186,23 @@ class MainActivity : AppCompatActivity() {
         webView = WebView(this)
         setContentView(webView)
 
+        otaUpdater = OtaUpdater(
+            context = this,
+            emitEvent = { eventName, payloadJson ->
+                runOnUiThread {
+                    val safeName = JSONObject.quote(eventName)
+                    val js = "window.__onAndroidOtaEvent && window.__onAndroidOtaEvent($safeName, $payloadJson);"
+                    webView.evaluateJavascript(js, null)
+                }
+            },
+            reloadWebView = {
+                runOnUiThread {
+                    webView.clearCache(true)
+                    webView.loadUrl(LOCAL_APP_URL)
+                }
+            }
+        )
+
         requestRequiredPermissions()
         configureWebView()
 
@@ -155,7 +225,7 @@ class MainActivity : AppCompatActivity() {
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
 
-        val jsInterface = WebAppInterface(this)
+        val jsInterface = WebAppInterface(this) { otaUpdater }
         webView.addJavascriptInterface(jsInterface, "AndroidInterface")
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
@@ -188,6 +258,26 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val url = request?.url?.toString() ?: return null
+                val intercepted = otaUpdater.interceptRequest(url)
+                if (intercepted != null) return intercepted
+                return super.shouldInterceptRequest(view, request)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (!didAutoCheckOta && url?.startsWith("file:///android_asset/public/") == true) {
+                    didAutoCheckOta = true
+                    view?.postDelayed({
+                        otaUpdater.checkForUpdatesAsync(notifyBannerIfUpdate = true)
+                    }, 4000L)
+                }
+            }
+
             override fun onReceivedError(
                 view: WebView?,
                 request: WebResourceRequest?,
@@ -195,7 +285,14 @@ class MainActivity : AppCompatActivity() {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
-                    view?.loadUrl(LOCAL_APP_URL)
+                    if (otaUpdater.getActiveBundleDir() != null && !rollbackAttempted) {
+                        rollbackAttempted = true
+                        otaUpdater.resetToBundled(
+                            "تم الرجوع تلقائياً للنسخة المدمجة (${error?.description ?: "خطأ في التحميل"})"
+                        )
+                    } else {
+                        view?.loadUrl(LOCAL_APP_URL)
+                    }
                 }
             }
         }

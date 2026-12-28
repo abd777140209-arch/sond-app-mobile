@@ -77,7 +77,7 @@ export default function DesktopUpdateBanner() {
         exit={{ opacity: 0, y: 24, scale: 0.97 }}
         transition={{ duration: 0.22 }}
         dir="rtl"
-        className="fixed bottom-4 left-4 z-[70] w-[calc(100vw-2rem)] max-w-sm rounded-2xl bg-slate-900 text-white border border-blue-500/40 shadow-2xl p-4 no-print"
+        className="fixed bottom-20 lg:bottom-4 left-4 z-[70] w-[calc(100vw-2rem)] max-w-sm rounded-2xl bg-slate-900 text-white border border-blue-500/40 shadow-2xl p-4 no-print"
       >
         <div className="flex items-start gap-3">
           <div className="p-2 rounded-xl bg-blue-500/20 text-blue-300 shrink-0">
